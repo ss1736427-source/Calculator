@@ -1,0 +1,58 @@
+[
+  {
+    "id": "SVO",
+    "name": "Шереметьево",
+    "hosts": [
+      "svo.su",
+      "svo.aero"
+    ],
+    "urls": [
+      "https://svo.su/upload/sprint.editor/f62/f62a0873f00f623176820789596307f2.pdf"
+    ],
+    "scope": "Известный прейскурант; поиск всех действующих редакций не настроен",
+    "discovery": true,
+    "max_pages": 30
+  },
+  {
+    "id": "LED",
+    "name": "Пулково",
+    "hosts": [
+      "pulkovoairport.ru"
+    ],
+    "urls": [
+      "https://pulkovoairport.ru/partners/airlines/rates/airlines/",
+      "https://pulkovoairport.ru/docs/files/pricelist/1059_%D1%81_02.08.2026.PDF"
+    ],
+    "scope": "Российские перевозчики; прейскуранты на опубликованном индексе, прочие документы исключены из расчётного извлечения",
+    "tariff_path_prefix": "/docs/files/pricelist/",
+    "discovery": true,
+    "max_pages": 30
+  },
+  {
+    "id": "DME",
+    "name": "Домодедово",
+    "hosts": [
+      "business.dme.ru",
+      "dme.ru"
+    ],
+    "urls": [
+      "https://business.dme.ru/company/group/ds/tehnicheskoe-obsluzhivanie-i-remont-dosmotrovogo-oborudovaniya/"
+    ],
+    "scope": "Тест одного поставщика — транспортная безопасность; не весь аэропорт",
+    "discovery": true,
+    "max_pages": 30
+  },
+  {
+    "id": "VVO",
+    "name": "Владивосток",
+    "hosts": [
+      "aerovlad.ru"
+    ],
+    "urls": [
+      "https://aerovlad.ru/media/8490b299-c3b5-47f8-9217-4b939512cb93/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-%28%D0%BE%D1%80%D0%B4.-575-%D0%BE%D1%82-22.08.2025-%D0%B3.%29-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+    ],
+    "scope": "Известный прейскурант российских эксплуатантов; актуальность не подтверждена",
+    "discovery": true,
+    "max_pages": 30
+  }
+]
