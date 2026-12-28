@@ -1,0 +1,25 @@
+test_bad_header (test_collector.Tests.test_bad_header) ... ok
+test_decimals (test_collector.Tests.test_decimals) ... ok
+test_dme_currency_date_and_conditions (test_collector.Tests.test_dme_currency_date_and_conditions) ... ok
+test_dme_unicode_links (test_collector.Tests.test_dme_unicode_links) ... ok
+test_document_date_explicit (test_collector.Tests.test_document_date_explicit) ... ok
+test_download_uses_encoded_url (test_collector.Tests.test_download_uses_encoded_url) ... ok
+test_failed_native_remains_blocked (test_collector.Tests.test_failed_native_remains_blocked) ... ok
+test_filter_only_configured_path (test_collector.Tests.test_filter_only_configured_path) ... ok
+test_header_number_row (test_collector.Tests.test_header_number_row) ... ok
+test_included (test_collector.Tests.test_included) ... ok
+test_links (test_collector.Tests.test_links) ... ok
+test_multipage_hierarchy_and_formula (test_collector.Tests.test_multipage_hierarchy_and_formula) ... ok
+test_no_fallback_for_expired_cert (test_collector.Tests.test_no_fallback_for_expired_cert) ... ok
+test_version_history (test_collector.Tests.test_version_history) ... ok
+test_windows_verified_fallback (test_collector.Tests.test_windows_verified_fallback) ... ok
+test_cascade (test_discovery.DiscoveryTests.test_cascade) ... ok
+test_relevant_and_safe (test_discovery.DiscoveryTests.test_relevant_and_safe) ... ok
+test_ambiguous (test_normalizer.NormalizerTests.test_ambiguous) ... ok
+test_explicit_priority (test_normalizer.NormalizerTests.test_explicit_priority) ... ok
+test_future_hint (test_normalizer.NormalizerTests.test_future_hint) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.042s
+
+OK
