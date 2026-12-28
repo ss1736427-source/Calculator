@@ -1,0 +1,19 @@
+@echo off
+cd /d "%~dp0"
+chcp 65001 >nul
+if not exist ".venv\Scripts\python.exe" py -3 -m venv .venv
+if errorlevel 1 goto fail
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+if errorlevel 1 goto fail
+.venv\Scripts\python.exe -m unittest -v
+if errorlevel 1 goto fail
+.venv\Scripts\python.exe data_collector.py
+set "RUN_EXIT=%errorlevel%"
+echo Exit code: %RUN_EXIT%
+echo Results: output\report.json and output\candidates.csv
+pause
+exit /b %RUN_EXIT%
+:fail
+echo Setup or tests failed. Install Python 3 and check Internet.
+pause
+exit /b 1
