@@ -1,77 +1,15 @@
-test_versions_and_integrity (test_archive.ArchiveTests.test_versions_and_integrity) ... ok
-test_examples (test_calculation.CalculationContract.test_examples) ... ok
-test_date_intersection_and_no_fake_end (test_catalog.CatalogTests.test_date_intersection_and_no_fake_end) ... ok
-test_doc_number_not_cancelled (test_catalog.CatalogTests.test_doc_number_not_cancelled) ... ok
-test_exact_comparison_different_notes (test_catalog.CatalogTests.test_exact_comparison_different_notes) ... ok
-test_explicit_route_and_scope (test_catalog.CatalogTests.test_explicit_route_and_scope) ... ok
-test_non_charge_is_unknown (test_catalog.CatalogTests.test_non_charge_is_unknown) ... ok
-test_reindex_preserves_raw_and_mark_history (test_catalog.CatalogTests.test_reindex_preserves_raw_and_mark_history) ... ok
-test_route_series_distinct (test_catalog.CatalogTests.test_route_series_distinct) ... ok
-test_vvo_issuer_separation (test_catalog.CatalogTests.test_vvo_issuer_separation) ... ok
-test_bad_header (test_collector.Tests.test_bad_header) ... ok
-test_decimals (test_collector.Tests.test_decimals) ... ok
-test_dme_currency_date_and_conditions (test_collector.Tests.test_dme_currency_date_and_conditions) ... ok
-test_dme_unicode_links (test_collector.Tests.test_dme_unicode_links) ... ok
-test_document_date_explicit (test_collector.Tests.test_document_date_explicit) ... ok
-test_download_uses_encoded_url (test_collector.Tests.test_download_uses_encoded_url) ... ok
-test_failed_native_remains_blocked (test_collector.Tests.test_failed_native_remains_blocked) ... ok
-test_filter_only_configured_path (test_collector.Tests.test_filter_only_configured_path) ... ok
-test_header_number_row (test_collector.Tests.test_header_number_row) ... ok
-test_included (test_collector.Tests.test_included) ... ok
-test_links (test_collector.Tests.test_links) ... ok
-test_multipage_hierarchy_and_formula (test_collector.Tests.test_multipage_hierarchy_and_formula) ... ok
-test_no_fallback_for_expired_cert (test_collector.Tests.test_no_fallback_for_expired_cert) ... ok
-test_version_history (test_collector.Tests.test_version_history) ... ok
-test_windows_verified_fallback (test_collector.Tests.test_windows_verified_fallback) ... ok
-test_cascade (test_discovery.DiscoveryTests.test_cascade) ... ok
-test_failed_url_is_deferred (test_discovery.DiscoveryTests.test_failed_url_is_deferred) ... ok
-test_priority_and_resume (test_discovery.DiscoveryTests.test_priority_and_resume) ... ok
-test_relevant_and_safe (test_discovery.DiscoveryTests.test_relevant_and_safe) ... ok
-test_csv (test_formats.Formats.test_csv) ... ok
-test_docx (test_formats.Formats.test_docx) ... ok
-test_html (test_formats.Formats.test_html) ... ok
-test_json (test_formats.Formats.test_json) ... ok
-test_ods (test_formats.Formats.test_ods) ... ok
-test_signature (test_formats.Formats.test_signature) ... ok
-test_unknown (test_formats.Formats.test_unknown) ... ok
-test_xlsx (test_formats.Formats.test_xlsx) ... ok
-test_xml (test_formats.Formats.test_xml) ... ok
-test_xml_entity_rejected (test_formats.Formats.test_xml_entity_rejected) ... ok
-test_ambiguous (test_normalizer.NormalizerTests.test_ambiguous) ... ok
-test_explicit_priority (test_normalizer.NormalizerTests.test_explicit_priority) ... ok
-test_future_hint (test_normalizer.NormalizerTests.test_future_hint) ... ok
-test_explicit_languages (test_ocr_support.OCRSupport.test_explicit_languages) ... ok
-test_block_uncertain_rate_and_provenance (test_scan_table.ScanTableTests.test_block_uncertain_rate_and_provenance) ... ok
-test_cells_and_merged_notes (test_scan_table.ScanTableTests.test_cells_and_merged_notes) ... ok
-test_grid (test_scan_table.ScanTableTests.test_grid) ... ok
-test_invalid_item_is_not_repaired (test_scan_table.ScanTableTests.test_invalid_item_is_not_repaired) ... ok
-test_non_operator_scope_and_vat (test_scan_table.ScanTableTests.test_non_operator_scope_and_vat) ... ok
-test_reject_narrow_grid (test_scan_table.ScanTableTests.test_reject_narrow_grid) ... ok
-test_cross_page_pass_sections (test_v08_dev2.Dev2Regression.test_cross_page_pass_sections) ... ok
-test_explicit_dates_not_order_dates (test_v08_dev2.Dev2Regression.test_explicit_dates_not_order_dates) ... ok
-test_new_hash_archives_old_observation_and_keeps_other_airport (test_v08_dev2.Dev2Regression.test_new_hash_archives_old_observation_and_keeps_other_airport) ... ok
-test_partial_run_keeps_other_airports_and_missing_documents (test_v08_dev2.Dev2Regression.test_partial_run_keeps_other_airports_and_missing_documents) ... ok
-test_same_variant_conflicting_price_flags_both_not_dropped (test_v08_dev2.Dev2Regression.test_same_variant_conflicting_price_flags_both_not_dropped) ... ok
-test_failed_ocr_is_visible_and_original_retained (test_v08_dev3.Dev3Tests.test_failed_ocr_is_visible_and_original_retained) ... ok
-test_import_original_dedup_and_replay (test_v08_dev3.Dev3Tests.test_import_original_dedup_and_replay) ... ok
-test_local_http_import_and_download_original (test_v08_dev3.Dev3Tests.test_local_http_import_and_download_original) ... 127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/results HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/import?airport=VVO&url=https%3A%2F%2Faerovlad.ru%2Ftariff.csv&name=tariff.csv HTTP/1.1" 403 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/import?airport=VVO&url=https%3A%2F%2Faerovlad.ru%2Ftariff.csv&name=tariff.csv HTTP/1.1" 202 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/results HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/original?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/replay?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 202 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
-127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
-ok
-test_manual_rejects_bad_source_and_file (test_v08_dev3.Dev3Tests.test_manual_rejects_bad_source_and_file) ... ok
-test_online_url_revision_not_replaced_by_manual_observation (test_v08_dev3.Dev3Tests.test_online_url_revision_not_replaced_by_manual_observation) ... ok
-test_vvo_targeted_seeds_and_queue_migration (test_v08_dev3.Dev3Tests.test_vvo_targeted_seeds_and_queue_migration) ... ok
-test_weaker_replay_preserves_evidence (test_v08_dev3.Dev3Tests.test_weaker_replay_preserves_evidence) ... ok
-
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/results HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "POST /api/import?airport=VVO&url=&name=tariff.csv HTTP/1.1" 403 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "POST /api/import?airport=VVO&url=&name=tariff.csv HTTP/1.1" 202 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/results HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/original?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "POST /api/replay?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 202 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 12:24:51] "GET /api/status HTTP/1.1" 200 -
 ----------------------------------------------------------------------
-Ran 61 tests in 1.167s
+Ran 68 tests in 1.801s
 
 OK
 PASS date picks earlier before future start
@@ -103,7 +41,8 @@ PASS historical same-day collision excluded
 PASS invalid civil date rejected
 PASS fractional rate change is not rounded away
 PASS price conflict blocked rather than silently selected
-29 engine tests PASS
+PASS unlinked manual document never eligible for quote or history
+30 engine tests PASS
 PASS: standalone HTML embeds the identical engine; both scripts compile
 PASS 2026-12-29 DOMESTIC_MOSCOW 1044-2026 686.50 53547.00
 PASS 2027-01-01 DOMESTIC_MOSCOW 1067-2027 751.10 58585.80
@@ -115,4 +54,3 @@ PASS actual archive journal and compact source cards
 PASS demo 620 × 78 + 315 × 78 = 72930.00
 PASS missing rate cards hidden, top result and service amount; PARTIAL preserved
 PASS official links, manual original upload and OCR diagnostic
-PASS: real VVO #532 PDF, 6 pages without native text, 48 OCR candidates with start 2026-08-11; preserved after weaker replay; SHA-256 verified; OCR remains REVIEW

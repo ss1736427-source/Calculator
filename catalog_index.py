@@ -16,7 +16,7 @@ UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
          'document_start','document_end','document_consumer','document_route','consumer_scope',
          'route_scope','terminal_hint','service_code','unit_code','effective_from','effective_to',
-         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','price_conflict','customer_category','section_start','section_page']
+         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page']
 
 def text(s):
     s=str(s or '')
@@ -243,6 +243,12 @@ def reindex(root, sources=None):
     integrity={(v['airport'],v['sha256']):v['integrity'] for v in index['versions']}
     online={(v['airport'],v['sha256']) for v in index['versions'] if v.get('acquisition')=='ONLINE'}
     manual={(v['airport'],v['sha256']) for v in index['versions'] if v.get('acquisition')=='MANUAL_IMPORT'}
+    provenance={}
+    priority={'ONLINE':0,'DECLARED':1,'UNCONFIRMED':2}
+    for v in index['versions']:
+        key=(v['airport'],v['sha256'])
+        if key not in provenance or priority[v['source_url_status']]<priority[provenance[key]['source_url_status']]:
+            provenance[key]=v
     cache={};out=[]
     for r in rows:
         key=(r.get('airport'),r.get('sha256'))
@@ -262,6 +268,9 @@ def reindex(root, sources=None):
         if sections:r.update(section_for(r,sections))
         if key in observed and key not in latest:r['archive_only']='True'
         r['acquisition']='ONLINE' if key in online else 'MANUAL_IMPORT' if key in manual else 'UNTRACKED'
+        origin=provenance.get(key,{})
+        r['source_url_status']=origin.get('source_url_status','UNCONFIRMED')
+        if origin and not r.get('url'):r['url']=origin.get('final_url') or origin.get('url') or ''
         r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
         out.append(enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status))
     # Same strict variant and effective start, differing amounts: never select automatically.
@@ -283,7 +292,7 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev3','rows':len(out),'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.8-dev4','rows':len(out),'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
             'series_basis':dict(Counter(r['series_basis'] for r in out)),

@@ -19,7 +19,8 @@ def get_source(configured,airport):
     return source
 
 def validate_upload(source,url,name,data):
-    if not allowed(url,source['hosts']):raise ValueError('Укажите HTTPS-ссылку на официальный источник выбранного аэропорта')
+    url=(url or '').strip()
+    if url and not allowed(url,source['hosts']):raise ValueError('Укажите HTTPS-ссылку на официальный источник выбранного аэропорта')
     if not data or len(data)>LIMIT:raise ValueError('Файл пуст или больше 20 МБ')
     name=Path(str(name).replace('\\','/')).name
     if not name or len(name)>240 or any(ord(c)<32 for c in name):raise ValueError('Недопустимое имя файла')
@@ -28,7 +29,7 @@ def validate_upload(source,url,name,data):
     fmt=detect(data,name)
     expected={'.xlsm':'.xlsx','.htm':'.html'}.get(suffix,suffix)
     if fmt!=expected:raise ValueError('Содержимое не соответствует формату файла; скачайте оригинал, а не страницу ошибки')
-    return normalize_url(url),name,fmt
+    return normalize_url(url) if url else '',name,fmt
 
 def journal_for(folder):
     journal=folder/'versions.json'
@@ -47,9 +48,12 @@ def install_original(configured,root,airport,url,name,data,ocr=True,tessdata=Non
     key='manual:'+digest+':'+hashlib.sha256(url.encode()).hexdigest()[:16]
     if not history.get(key):
         history[key]=[{'url':url,'final_url':url,'sha256':digest,'format':fmt,
-                       'observed_at':now(),'acquisition':'MANUAL_IMPORT','original_name':name}]
+                       'observed_at':now(),'acquisition':'MANUAL_IMPORT','original_name':name,'source_url_status':'DECLARED' if url else 'UNCONFIRMED'}]
         save_json(journal,history)
-    return process_saved(configured,root,airport,digest,ocr,tessdata)
+    result=process_saved(configured,root,airport,digest,ocr,tessdata)
+    result['original_name']=name
+    save_json(Path(root)/'document_action.json',result)
+    return result
 
 def process_saved(configured,root,airport,digest,ocr=True,tessdata=None):
     source=get_source(configured,airport)
@@ -59,7 +63,7 @@ def process_saved(configured,root,airport,digest,ocr=True,tessdata=None):
     matches=[(u,e) for u,entries in history.items() for e in entries if e.get('sha256')==digest]
     if not matches:raise ValueError('Оригинал отсутствует в журнале')
     # Prefer an online observation if this exact content was collected previously.
-    url,entry=next(((u,e) for u,e in matches if not u.startswith('manual:')),matches[0])
+    url,entry=min(matches,key=lambda ue: (0 if not ue[0].startswith('manual:') else 1 if ue[1].get('final_url') else 2))
     path=saved_path(folder,entry)
     rows,event=_offline_one((path,source,url,entry,folder,ocr,locate_tessdata(tessdata)))
     if event.get('state')=='ERROR':
@@ -69,7 +73,7 @@ def process_saved(configured,root,airport,digest,ocr=True,tessdata=None):
     merged=merge_candidates(Path(root)/'candidates.csv',[enrich(r) for r in rows],CANDIDATE_FIELDS)
     info=reindex(root,configured)
     result={**event,'airport':airport,'sha256':digest,'original_name':entry.get('original_name',path.name),
-            'acquisition':entry.get('acquisition','ONLINE'),'catalog_rows':info['rows'],
+            'acquisition':entry.get('acquisition','ONLINE'),'source_url_status':('DECLARED' if entry.get('final_url') else 'UNCONFIRMED') if url.startswith('manual:') else 'ONLINE','catalog_rows':info['rows'],
             'retained_rows':len(merged),'completed_at':now()}
     save_json(Path(root)/'document_action.json',result)
     return result

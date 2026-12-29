@@ -113,7 +113,7 @@ def collect(source,root,ocr=False,tessdata=None):
     queue=DiscoveryQueue(queue_state,allowed,source['hosts'],normalize_url,source['urls'])
     def persist_queue():
         save_json(queue_file,{**queue.state(),'policy':policy})
-    events=[]; records=[]; parsed=set()
+    events=[]; records=[]; parsed=set(); failed_downloads=[]
     if source.get('discovery'):
         for host in source['hosts']:queue.add('https://'+host+'/',55)
     budget=source.get('max_pages',15)
@@ -157,8 +157,52 @@ def collect(source,root,ocr=False,tessdata=None):
             events.append(event)
         except Exception as e:
             events.append({'url':url,'state':'ERROR','observed_at':now(),'error':str(e)});queue.defer(url)
+            failed_downloads.append(url)
         save_json(journal,old);persist_queue()
         time.sleep(.4)
+    # A failed online request is not a successful fresh observation. Reuse
+    # only a hash-verified saved document from that exact URL, if available.
+    from archive_index import saved_path
+    for url in failed_downloads:
+        if not old.get(url):continue
+        entry=old[url][-1];digest=entry['sha256']
+        if digest in parsed or entry.get('format') in ('.html','.htm') or not is_tariff_url(source,url):continue
+        try:
+            path=saved_path(folder,entry)
+        except (ValueError,OSError):continue
+        items,event=_offline_one((path,source,url,entry,folder,ocr,tessdata))
+        records.extend(items);events.append({**event,'fallback':'ONLINE_FAILED_USE_SAVED_ORIGINAL'})
+        parsed.add(digest)
+    # VVO rotates file UUIDs even when the displayed document name is
+    # unchanged. For failed document URLs, try exact decoded filename matches
+    # from approved prior URLs; never claim that the new URL was downloaded.
+    if source.get('recover_saved_tariffs'):
+        failed_names={Path(unquote(urlsplit(u).path)).name.casefold() for u in failed_downloads
+                      if Path(unquote(urlsplit(u).path)).suffix.lower() in EXTS-{'.html','.htm'}}
+        for url,history in old.items():
+            if not history or url.startswith('manual:') or not allowed(url,source['hosts']):continue
+            if Path(unquote(urlsplit(url).path)).name.casefold() not in failed_names:continue
+            entry=history[-1];digest=entry['sha256']
+            if digest in parsed or entry.get('format') in ('.html','.htm'):continue
+            try:path=saved_path(folder,entry)
+            except (ValueError,OSError):continue
+            items,event=_offline_one((path,source,url,entry,folder,ocr,tessdata))
+            records.extend(items);events.append({**event,'fallback':'ONLINE_FAILED_RECOVER_PRIOR_DOCUMENT_NAME'})
+            parsed.add(digest)
+    # VVO may move PDFs to new media URLs. If online did not yield any
+    # tariffs, recover only previously inventoried tariff originals, never
+    # procurement documents. Their acquisition date remains unchanged.
+    if source.get('recover_saved_tariffs') and not records and any(e['state']=='ERROR' for e in events):
+        for url,history in old.items():
+            if not history or url.startswith('manual:') or not allowed(url,source['hosts']):continue
+            entry=history[-1];digest=entry['sha256']
+            if digest in parsed or entry.get('format') in ('.html','.htm'):continue
+            if not (entry.get('tariff_candidate') or re.search(source['document_pattern'],unquote(urlsplit(url).path),re.I)):continue
+            try:path=saved_path(folder,entry)
+            except (ValueError,OSError):continue
+            items,event=_offline_one((path,source,url,entry,folder,ocr,tessdata))
+            records.extend(items);events.append({**event,'fallback':'ONLINE_FAILED_RECOVER_PRIOR_TARIFF_URL'})
+            parsed.add(digest)
     save_json(journal,old);persist_queue()
     return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':events,'queue_remaining':len(queue.state()['pending']),'records':records}
 def _offline_one(task):
@@ -176,7 +220,7 @@ def collect_offline(source,root,ocr=False,tessdata=None,all_versions=False,worke
     if not journal.exists():
         return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':[{'state':'ERROR','error':'No saved versions.json'}],'queue_remaining':0,'records':[]}
     old=json.loads(journal.read_text(encoding='utf-8')); processed=set()
-    for url,versions in old.items():
+    for url,versions in sorted(old.items(),key=lambda uv:0 if not uv[0].startswith('manual:') else 1 if uv[1] and uv[1][-1].get('final_url') else 2):
         if not versions:continue
         if not url.startswith('manual:') and not is_tariff_url(source,url):
             events.append({'url':url,'state':'SKIPPED_SUPPLEMENTARY'});continue
@@ -226,7 +270,7 @@ def merge_candidates(path, incoming, fields):
     temp.replace(path)
     return rows
 
-CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','observed_at','archive_only']
+CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','ocr_backend','observed_at','archive_only']
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args()
@@ -248,7 +292,7 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev3','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev4','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
     fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex

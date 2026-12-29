@@ -36,4 +36,5 @@ test('historical same-day collision excluded',()=>assert.equal(E.compare([seed,n
 test('invalid civil date rejected',()=>assert.ok(E.plan([seed],{...q,date:'2026-02-30'}).errors.includes('DATE_REQUIRED')));
 test('fractional rate change is not rounded away',()=>assert.equal(E.compare([{...seed,rate:'1.000'},{...newer,rate:'1.001'}])[0].delta,'0.001'));
 test('price conflict blocked rather than silently selected',()=>{const p=E.plan([{...seed,price_conflict:'True'}],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('PRICE_CONFLICT'))});
+test('unlinked manual document never eligible for quote or history',()=>{const r={...seed,acquisition:'MANUAL_IMPORT',source_url_status:'UNCONFIRMED',url:''};const p=E.plan([r],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('SOURCE_URL_UNKNOWN'));assert.equal(E.compare([r,newer]).length,0)});
 console.log(tests+' engine tests PASS');

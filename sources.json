@@ -94,6 +94,7 @@
       }
     ],
     "queue_policy": "VVO_TARIFF_INDEX_20261229",
+    "recover_saved_tariffs": true,
     "document_pattern": "прейскурант.*(?:аэропортов|наземн|орд)|тариф.*(?:аэропортов|наземн)"
   }
 ]

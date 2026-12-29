@@ -76,10 +76,7 @@ def grid(img):
     return Image.fromarray(cleaned), xs, ys, h, v
 
 
-def read_words(img, tessdata):
-    exe = locate_tesseract()
-    if not exe:
-        raise RuntimeError("Tesseract executable not found")
+def read_words_external(img, tessdata, exe):
     b = io.BytesIO()
     img.save(b, format="PNG")
     env = dict(os.environ, OMP_THREAD_LIMIT="1")
@@ -93,8 +90,31 @@ def read_words(img, tessdata):
             continue
         x, y, w, h = (int(r[k]) for k in ("left", "top", "width", "height"))
         words.append({"text": r["text"], "box": [x, y, x + w, y + h],
-                      "confidence": float(r["conf"])})
+                      "confidence": float(r["conf"]), "backend": "TESSERACT_CLI"})
     return words
+
+
+def read_words_embedded(img, tessdata):
+    """Use MuPDF's compiled-in Tesseract, not a separately installed executable.
+    RGB is required; the OCR PDF text boxes do not expose confidence values.
+    """
+    rgb=img.convert("RGB")
+    pix=pymupdf.Pixmap(pymupdf.csRGB,rgb.width,rgb.height,rgb.tobytes(),False)
+    pix.set_dpi(DPI,DPI)
+    with pymupdf.open("pdf",pix.pdfocr_tobytes(language="rus+eng",tessdata=tessdata)) as doc:
+        page=doc[0];sx=rgb.width/page.rect.width;sy=rgb.height/page.rect.height
+        return [{"text":v[4],"box":[v[0]*sx,v[1]*sy,v[2]*sx,v[3]*sy],
+                 "confidence":None,"backend":"PYMUPDF_TESSERACT"} for v in page.get_text("words") if v[4].strip()]
+
+
+def read_words(img,tessdata):
+    exe=locate_tesseract()
+    if exe:
+        try:return read_words_external(img,tessdata,exe)
+        except (OSError,subprocess.SubprocessError,UnicodeError,ValueError):
+            # A broken external installation cannot disable the bundled OCR.
+            pass
+    return read_words_embedded(img,tessdata)
 
 
 def text_of(words):
@@ -156,7 +176,7 @@ def reconstruct(words, xs, ys, hr, angle, width, height, rect):
             ws = cell_words(words, x0, y0, x1, y1)
             row.append(text_of(ws))
             ce.append({"text": row[-1], "bbox": pdf_box([x0,y0,x1,y1],angle,width,height,rect),
-                       "min_confidence": round(min((w["confidence"] for w in ws),default=-1),2)})
+                       "min_confidence": (round(min(w["confidence"] for w in ws),2) if ws and all(w["confidence"] is not None for w in ws) else None)})
         rows.append(row)
         cells.append({"y0": y0, "y1": y1,
                       "bbox": pdf_box([xs[0],y0,xs[-1],y1],angle,width,height,rect), "cells": ce})
@@ -196,7 +216,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     words,xs,ys,hr,vr,angle,w,h=raster_page(page,tessdata)
     rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
     entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
-           "rotation_degrees":angle,"dpi":DPI,
+           "rotation_degrees":angle,"dpi":DPI,"ocr_backend":next((word.get("backend") for word in words if word.get("backend")),"UNKNOWN"),
            "words":[{**word,"bbox":pdf_box(word["box"],angle,w,h,page.rect)} for word in words],
            "grid_columns":xs,"grid_rows":ys,"rows":cells}
     # Repeated headings are normal; require a recognized tariff header on each scan.
@@ -225,13 +245,13 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
             rate_cell=cells[i]["cells"][hdr["v"]]
             rec.update(extraction_method="OCR_GRID",row_bbox=cells[i]["bbox"],
                        rate_bbox=rate_cell["bbox"],ocr_rate_confidence=rate_cell["min_confidence"],
-                       ocr_review="REQUIRED")
+                       ocr_review="REQUIRED",ocr_backend=entry["ocr_backend"])
             if "merged_note_bbox" in cells[i]:
                 rec["note_bbox"]=cells[i]["merged_note_bbox"]
-            if rec["rate_kind"] in ("NUMERIC","PERCENT") and rate_cell["min_confidence"]<50:
+            if rec["rate_kind"] in ("NUMERIC","PERCENT") and (rate_cell["min_confidence"] is None or rate_cell["min_confidence"]<50):
                 rec["rate"]=""
                 rec["rate_kind"]="OCR_UNCERTAIN"
-                rec["ocr_review"]="LOW_RATE_CONFIDENCE"
+                rec["ocr_review"]="CONFIDENCE_UNAVAILABLE" if rate_cell["min_confidence"] is None else "LOW_RATE_CONFIDENCE"
             out.append(rec)
     entry["rejected_rows"]=rejected
     issues=[{"page":page_no,"issue":"OCR_GRID_REVIEW_REQUIRED","candidates":len(out),"rejected_rows":len(rejected)}]

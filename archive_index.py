@@ -34,6 +34,8 @@ def build_index(sources,root):
             p=urlsplit(url)
             return p.scheme,p.netloc,unquote(p.path),p.query
         online_latest={source_key(u):h[-1]['sha256'] for u,h in histories.items() if not u.startswith('manual:') and h}
+        linked_hashes={e['sha256'] for u,h in histories.items() for e in h
+                       if not u.startswith('manual:') or e.get('final_url')}
         for url,history in histories.items():
             for i,entry in enumerate(history):
                 digest=entry.get("sha256","")
@@ -48,7 +50,8 @@ def build_index(sources,root):
                 manual=url.startswith('manual:')
                 source_url=entry.get("final_url",url)
                 latest=i==len(history)-1
-                if manual and source_key(source_url) in online_latest:
+                if manual and not source_url and digest in linked_hashes:latest=False
+                if manual and source_url and source_key(source_url) in online_latest:
                     latest=latest and online_latest[source_key(source_url)]==digest
                 extraction={}
                 try:
@@ -59,7 +62,7 @@ def build_index(sources,root):
                 versions.append({"airport":source["id"],"url":source_url if manual else url,"final_url":source_url,
                                  "sha256":digest,"observed_at":entry.get("observed_at","UNKNOWN"),
                                  "version":i+1,"latest_for_url":latest,
-                                 "acquisition":"MANUAL_IMPORT" if manual else "ONLINE","original_name":entry.get("original_name"),"extraction":extraction,
+                                 "acquisition":"MANUAL_IMPORT" if manual else "ONLINE","source_url_status":("DECLARED" if source_url else "UNCONFIRMED") if manual else "ONLINE","original_name":entry.get("original_name"),"extraction":extraction,
                                  "local_file":filename,"integrity":status})
     return {"versions":versions,"summary":{"observations":len(versions),
               "unique_originals":len(verified),"sha256_ok":sum(verified.values()),

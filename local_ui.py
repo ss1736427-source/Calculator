@@ -7,10 +7,8 @@ TOKEN=secrets.token_urlsafe(32)
 lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None}
 def sources():return json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
 def ocr_status():
-    from scan_table import locate_tesseract
-    from ocr_support import locate_tessdata
-    engine=bool(locate_tesseract());languages=bool(locate_tessdata())
-    return {'available':engine and languages,'engine':engine,'languages':languages}
+    from ocr_support import status
+    return status()
 def run_document(action,args):
     try:
         from document_import import install_original,process_saved
@@ -20,13 +18,14 @@ def run_document(action,args):
         with lock:state.update(error=str(e),exit_code=1)
     finally:
         with lock:state.update(running=False)
-def run(mode):
+def run(mode,airport=None):
     try:
         with (ROOT/'collector-ui.log').open('wb') as log:
             code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
             if code==0:
                 script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
                 args=['--offline','--all-versions'] if mode=='history' else ['--offline'] if mode=='offline' else []
+                if mode=='offline' and airport:args+=['--airport',airport]
                 code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
         with lock: state.update(exit_code=code)
     except Exception as e:
@@ -88,13 +87,13 @@ class Handler(BaseHTTPRequestHandler):
             from document_import import get_source,validate_upload
             from data_collector import LIMIT
             try:
-                q=parse_qs(urlsplit(self.path).query);airport=q['airport'][0];src=get_source(sources(),airport)
+                q=parse_qs(urlsplit(self.path).query,keep_blank_values=True);airport=q['airport'][0];src=get_source(sources(),airport)
                 if path=='/api/import':
                     length=int(self.headers.get('Content-Length','0'))
                     if not 0<length<=LIMIT:raise ValueError('Файл пуст или больше 20 МБ')
                     body=self.rfile.read(length)
                     if len(body)!=length:raise ValueError('Файл получен не полностью')
-                    url=q['url'][0];name=q['name'][0];validate_upload(src,url,name,body)
+                    url=q.get('url',[''])[0];name=q['name'][0];validate_upload(src,url,name,body)
                     args=(airport,url,name,body)
                 else:
                     digest=q['sha'][0]
@@ -107,9 +106,12 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=run_document,args=(path.rsplit('/',1)[1],args),daemon=True).start()
             return self.send({'started':True},status=202)
         if path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
+        airport=parse_qs(urlsplit(self.path).query).get('airport',[None])[0]
+        if airport and (path!='/api/run/offline' or airport not in {s['id'] for s in sources()}):
+            return self.send({'error':'Неизвестный аэропорт или неверный режим'},status=400)
         with lock:
             if state['running']: return self.send({'error':'running'},status=409)
             state.update(running=True,exit_code=None,error=None,document_action=None)
-        threading.Thread(target=run,args=(self.path.rsplit('/',1)[1],),daemon=True).start(); self.send({'started':True},status=202)
+        threading.Thread(target=run,args=(path.rsplit('/',1)[1],airport),daemon=True).start(); self.send({'started':True},status=202)
 if __name__=='__main__':
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()

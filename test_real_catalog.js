@@ -74,7 +74,10 @@ assert.equal(node('serviceStatus-'+absent[0].service).textContent,'Нет ста
 console.log('PASS missing rate cards hidden, top result and service amount; PARTIAL preserved');
 ctx.config=JSON.parse(fs.readFileSync(path.join(__dirname,'sources.json'),'utf8'));
 vm.runInContext("report={configured_sources:config,ocr_status:{available:false,engine:true,languages:false}};manualAirport='VVO';tab=5;render()",ctx);
-assert.ok(node('view').innerHTML.includes('Установить и извлечь ставки'));
+assert.ok(node('view').innerHTML.includes('Сохранить и распознать'));
 assert.ok(node('view').innerHTML.includes('aotv.aerovlad.ru'));
 assert.ok(node('view').innerHTML.includes('rus/eng'));
+assert.ok(node('view').innerHTML.includes('data-manual-url'));
+assert.ok(node('view').innerHTML.includes('Ссылка на источник (необязательно)'));
+assert.ok(node('view').innerHTML.includes('Обработать сохранённые OFFLINE'));
 console.log('PASS official links, manual original upload and OCR diagnostic');

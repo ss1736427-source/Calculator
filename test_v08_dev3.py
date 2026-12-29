@@ -88,7 +88,7 @@ class Dev3Tests(unittest.TestCase):
                 try:
                     code,b=request('GET','/api/results')
                     self.assertEqual(code,200);self.assertIn('ocr_status',json.loads(b)['report'])
-                    path='/api/import?'+urlencode({'airport':'VVO','url':CSV_URL,'name':'tariff.csv'})
+                    path='/api/import?'+urlencode({'airport':'VVO','url':'','name':'tariff.csv'})
                     self.assertEqual(request('POST',path,DATA,False)[0],403)
                     self.assertEqual(request('POST',path,DATA)[0],202)
                     for _ in range(100):
@@ -96,6 +96,7 @@ class Dev3Tests(unittest.TestCase):
                         if not s['running']:break
                         time.sleep(.02)
                     self.assertEqual(s['exit_code'],0,s)
+                    self.assertEqual(s['document_action']['source_url_status'],'UNCONFIRMED')
                     code,b=request('GET','/api/results');self.assertEqual(code,200)
                     self.assertIn('MANUAL_IMPORT',json.loads(b)['csv'])
                     digest=hashlib.sha256(DATA).hexdigest()

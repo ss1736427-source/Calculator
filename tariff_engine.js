@@ -1,4 +1,4 @@
-/* BlueSky v0.8-dev3. Deterministic TEST-only selection and decimal arithmetic. */
+/* BlueSky v0.8-dev4. Deterministic TEST-only selection and decimal arithmetic. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BlueSkyTariff=api;})(typeof globalThis==='object'?globalThis:this,function(){
 'use strict';
 const U='UNKNOWN';
@@ -75,7 +75,7 @@ function checkRow(r,q,editions){
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
   if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
   if(r.extraction_method==='OCR_GRID')fail('OCR_REVIEW');
-  if(r.acquisition==='MANUAL_IMPORT')review.push('MANUAL_SOURCE_REVIEW');
+  if(r.acquisition==='MANUAL_IMPORT'){review.push('MANUAL_SOURCE_REVIEW');if(r.source_url_status==='UNCONFIRMED')fail('SOURCE_URL_UNKNOWN')}
   if(r.consumer_scope==='NON_OPERATOR'||r.document_consumer==='NON_OPERATOR')fail('NON_OPERATOR');
   if(!scopeMatches(r.document_consumer,q.consumer)||!scopeMatches(r.consumer_scope,q.consumer))fail('CONSUMER_MISMATCH');
   if(!routeMatches(r.document_route,q.route)||!routeMatches(r.route_scope,q.route))fail('ROUTE_MISMATCH');
@@ -153,7 +153,7 @@ function exactDelta(x,y){
 function compare(rows){
   const groups=new Map();
   for(const r of rows){
-    if(r.series_basis!=='EXPLICIT_CONTEXT'||!r.variant_id||r.source_integrity!=='SHA256_OK'||r.evidence_status!=='EVIDENCE_MATCH'||r.extraction_method==='OCR_GRID'||r.role==='INCLUDED_COMPONENT'||r.rate_kind!=='NUMERIC'||!validDate(r.effective_from)||!validDate(r.document_start)||!decimal(r.rate)||String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))continue;
+    if((r.acquisition==='MANUAL_IMPORT'&&r.source_url_status==='UNCONFIRMED')||r.series_basis!=='EXPLICIT_CONTEXT'||!r.variant_id||r.source_integrity!=='SHA256_OK'||r.evidence_status!=='EVIDENCE_MATCH'||r.extraction_method==='OCR_GRID'||r.role==='INCLUDED_COMPONENT'||r.rate_kind!=='NUMERIC'||!validDate(r.effective_from)||!validDate(r.document_start)||!decimal(r.rate)||String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))continue;
     if(!groups.has(r.variant_id))groups.set(r.variant_id,[]);
     groups.get(r.variant_id).push(r);
   }
