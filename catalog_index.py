@@ -16,7 +16,7 @@ UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
          'document_start','document_end','document_consumer','document_route','consumer_scope',
          'route_scope','terminal_hint','service_code','unit_code','effective_from','effective_to',
-         'revision_series','series_basis','variant_id','catalog_issue']
+         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','price_conflict','customer_category','section_start','section_page']
 
 def text(s):
     s=str(s or '')
@@ -93,8 +93,17 @@ def metadata(first, fallback):
     if consumers==UNKNOWN:consumers=fallback.get('document_scope_hint') or UNKNOWN
     start=iso(fallback.get('document_effective_hint'))
     if start==UNKNOWN:
+        from tariff_parser import doc_date
+        start=doc_date(first)
+    if start==UNKNOWN:
         # The VVO header explicitly states the document start; do not use order issue date.
         m=re.search(r'действующих в ао\s*[«"].{2,90}?[»"]\s+с\s+('+DATE+r')\s*(?:г\.)?\s+для',x)
+        if m:start=russian_date(m.group(1))
+    if start==UNKNOWN:
+        # A named price-list title explicitly gives a start for its recipients.
+        # Limit the title to before table headings; do not treat approval/order dates as effective.
+        heading=re.split(r'\b(?:наименование услуг|цена в руб|единица измерения|№\s*п/п)\b',x,maxsplit=1)[0]
+        m=re.search(r'прейскурант на услуги\s+.{1,180}?\s+для\s+.{1,100}?\s+с\s+('+DATE+r')',heading)
         if m:start=russian_date(m.group(1))
     # A blank "term of validity" means unknown. Only an explicit end date is accepted.
     end=UNKNOWN
@@ -104,6 +113,45 @@ def metadata(first, fallback):
     number=next((v.replace(' ','') for v in m.groups() if v),UNKNOWN) if m else UNKNOWN
     return dict(issuer_hint=issuer,document_family_hint=family,document_number_hint=number,
                 document_start=start,document_end=end,document_consumer=consumers,document_route=route)
+
+def pass_sections(path):
+    """Extract explicit sub-price-list recipients for the passes document.
+    PDF coordinates establish which heading governs a table, including page breaks.
+    Independent price tables may restart numbering and use the same service name.
+    """
+    import pymupdf
+    from tariff_parser import doc_date
+    markers=[]
+    categories={'для сторонних контрагентов':'THIRD_PARTY','для государственных учреждений':'GOVERNMENT'}
+    try:
+        with pymupdf.open(path) as doc:
+            for page_no,page in enumerate(doc,1):
+                blocks=page.get_text('blocks')
+                for phrase,kind in categories.items():
+                    for rect in page.search_for(phrase):
+                        # Require the preceding heading, not a mention in a footnote.
+                        headings=[]
+                        for b in blocks:
+                            t=text(b[4]);same_block=b[1]<=rect.y0<=b[3] and phrase in t
+                            preceding=b[3]<=rect.y0+3 and 0<=rect.y0-b[3]<=85
+                            if not (same_block or preceding):continue
+                            title=t.split(phrase,1)[0] if same_block else t
+                            if re.search(r'прейскурант\s+на оказание услуг по изготовлению пропусков',title):
+                                headings.append((b[1],title))
+                        if not headings:continue
+                        title=max(headings,key=lambda b:b[0])[1]
+                        markers.append((page_no,rect.y1,kind,doc_date(title)))
+    except (OSError,ValueError,RuntimeError):return []
+    return sorted(markers)
+
+def section_for(row, markers):
+    try:
+        page=int(row.get('page')); y=float(json.loads(row.get('table_bbox','[]'))[1])
+    except (ValueError,TypeError,IndexError):return {}
+    prior=[m for m in markers if (m[0],m[1])<=(page,y)]
+    if not prior:return {}
+    p,_,kind,start=prior[-1]
+    return {'customer_category':kind,'section_start':start,'section_page':str(p)}
 
 def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
     r=dict(row);r.update(meta);r['source_integrity']=integrity;r['evidence_status']=evidence_status
@@ -140,7 +188,7 @@ def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
     supported={'LANDING':{'MTOW_TONNE','AIRCRAFT'},'SECURITY':{'MTOW_TONNE','PASSENGER','AIRCRAFT'},
                'TERMINAL':{'PASSENGER'},'PASSENGER_HANDLING':{'PASSENGER'},'PARKING':{'HOUR','PERCENT'}}
     if service not in supported or u not in supported[service]:service=UNKNOWN
-    row_start=iso(r.get('effective_date'));doc_start=meta['document_start']
+    row_start=iso(r.get('effective_date'));doc_start=iso(r.get('section_start')) if iso(r.get('section_start'))!=UNKNOWN else meta['document_start']
     start=max((d for d in (row_start,doc_start) if d!=UNKNOWN),default=UNKNOWN)
     end=meta['document_end']
     if end!=UNKNOWN and start!=UNKNOWN and end<start:conflict=True
@@ -153,7 +201,7 @@ def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
     else:
         series=identifier('DOCUMENT',r.get('airport'),r.get('sha256'))
         basis='DOCUMENT_ONLY'
-    variant=identifier(series,r.get('item'),label,context,unit,text(r.get('row_note')),text(r.get('conditions')),r.get('currency'),r.get('vat'),consumer,route,terminal)
+    variant=identifier(series,r.get('customer_category') or UNKNOWN,r.get('item'),label,context,unit,text(r.get('row_note')),text(r.get('conditions')),r.get('currency'),r.get('vat'),consumer,route,terminal)
     rid=identifier(r.get('airport'),r.get('sha256'),r.get('page'),r.get('table_bbox'),r.get('row'),r.get('item'))
     issues=[]
     if conflict:issues.append('SCOPE_OR_DATE_CONFLICT')
@@ -165,11 +213,11 @@ def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
     if end==UNKNOWN:issues.append('END_UNKNOWN')
     if basis=='DOCUMENT_ONLY':issues.append('SERIES_UNCONFIRMED')
     r.update(catalog_id=rid,consumer_scope=consumer,route_scope=route,terminal_hint=terminal,service_code=service,unit_code=u,
-             effective_from=start,effective_to=end,revision_series=series,series_basis=basis,variant_id=variant,
+             effective_from=start,effective_to=end,effective_from_basis='ROW_EXPLICIT' if row_start==start and start!=UNKNOWN else 'SECTION_EXPLICIT' if iso(r.get('section_start'))==start and start!=UNKNOWN else 'DOCUMENT_EXPLICIT' if start!=UNKNOWN else 'NOT_EXTRACTED',effective_to_basis='DOCUMENT_EXPLICIT' if end!=UNKNOWN else 'NOT_STATED',revision_series=series,series_basis=basis,variant_id=variant,
              catalog_issue='|'.join(issues))
     return r
 
-def reindex(root):
+def reindex(root, sources=None):
     root=Path(root)
     rows=[]; fields=[]; seen=set()
     for name,historical in [('candidates.csv',False),('archive_candidates.csv',True)]:
@@ -185,7 +233,13 @@ def reindex(root):
                 seen.add(fingerprint);rows.append(r)
     if not fields:raise FileNotFoundError('candidates.csv or archive_candidates.csv missing')
     airports=sorted({r['airport'] for r in rows if re.fullmatch(r'[A-Z0-9]{3,4}',r.get('airport',''))})
-    index=build_index([{'id':a} for a in airports],root)
+    if sources is None:
+        sources=json.loads((Path(__file__).resolve().parent/'sources.json').read_text(encoding='utf-8'))
+    sources=[*sources,*({'id':a} for a in airports if a not in {s['id'] for s in sources})]
+    index=build_index(sources,root)
+    tmp=root/'archive_index.json.tmp';tmp.write_text(json.dumps(index,ensure_ascii=False,indent=2),encoding='utf-8');tmp.replace(root/'archive_index.json')
+    latest={(v['airport'],v['sha256']) for v in index['versions'] if v['latest_for_url']}
+    observed={(v['airport'],v['sha256']) for v in index['versions']}
     integrity={(v['airport'],v['sha256']):v['integrity'] for v in index['versions']}
     cache={};out=[]
     for r in rows:
@@ -199,9 +253,25 @@ def reindex(root):
                     if d.get('sha256')==key[1] and d.get('pages'):
                         first=d['pages'][0].get('text','');evidence_status='EVIDENCE_MATCH'
                 except (OSError,ValueError,TypeError):pass
-            cache[key]=(metadata(first,r),evidence_status)
-        meta,evidence_status=cache[key]
+            meta=metadata(first,r)
+            sections=pass_sections(root/key[0]/(key[1]+'.pdf')) if evidence_status=='EVIDENCE_MATCH' and meta['document_family_hint']=='PASSES' else []
+            cache[key]=(meta,evidence_status,sections)
+        meta,evidence_status,sections=cache[key]
+        if sections:r.update(section_for(r,sections))
+        if key in observed and key not in latest:r['archive_only']='True'
+        r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
         out.append(enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status))
+    # Same strict variant and effective start, differing amounts: never select automatically.
+    groups={}
+    for r in out:
+        if r['archive_only']=='True' or r['effective_from']==UNKNOWN or r.get('rate_kind')!='NUMERIC':continue
+        groups.setdefault((r['variant_id'],r['effective_from']),[]).append(r)
+    from decimal import Decimal, InvalidOperation
+    for group in groups.values():
+        try: conflict=len({Decimal(r['rate']) for r in group})>1
+        except (InvalidOperation,KeyError):conflict=False
+        if conflict:
+            for r in group:r['price_conflict']='True'
     fields=list(dict.fromkeys(fields+['archive_only']+EXTRA))
     temp=root/'catalog.csv.tmp'
     with temp.open('w',encoding='utf-8-sig',newline='') as f:
@@ -210,7 +280,7 @@ def reindex(root):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev1','rows':len(out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.8-dev2','rows':len(out),'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
             'series_basis':dict(Counter(r['series_basis'] for r in out)),

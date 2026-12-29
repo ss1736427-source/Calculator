@@ -1,4 +1,4 @@
-/* BlueSky v0.8-dev1. Deterministic TEST-only selection and decimal arithmetic. */
+/* BlueSky v0.8-dev2. Deterministic TEST-only selection and decimal arithmetic. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BlueSkyTariff=api;})(typeof globalThis==='object'?globalThis:this,function(){
 'use strict';
 const U='UNKNOWN';
@@ -73,6 +73,7 @@ function checkRow(r,q,editions){
   if(r.source_integrity!=='SHA256_OK'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('SOURCE_NOT_VERIFIED');
   if(r.evidence_status!=='EVIDENCE_MATCH'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('EVIDENCE_UNAVAILABLE');
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
+  if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
   if(r.extraction_method==='OCR_GRID')fail('OCR_REVIEW');
   if(r.consumer_scope==='NON_OPERATOR'||r.document_consumer==='NON_OPERATOR')fail('NON_OPERATOR');
   if(!scopeMatches(r.document_consumer,q.consumer)||!scopeMatches(r.consumer_scope,q.consumer))fail('CONSUMER_MISMATCH');

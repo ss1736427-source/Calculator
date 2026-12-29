@@ -10,13 +10,13 @@ def decimal(s):
     try: return str(Decimal(s))
     except InvalidOperation: return None
 def valid_date(s):
-    m=re.search(r'(?<!\d)\d{2}\.\d{2}\.\d{4}(?!\d)',s or '')
+    m=re.search(r'(?<!\d)\d{1,2}\.\d{1,2}\.\d{4}(?!\d)',s or '')
     if not m: return 'UNKNOWN'
     try: return dt.datetime.strptime(m.group(),'%d.%m.%Y').date().isoformat()
     except ValueError: return 'UNKNOWN'
 def doc_date(text):
     # Only explicit date of introduction or effective start, not arbitrary dates.
-    m=re.search(r'(?:дата\s+ввода(?:\s*/\s*date\s+of\s+introduction)?|действующ\w*\s+с|вводится\s+с)\s*[:\s]*(\d{2}\.\d{2}\.\d{4}|\d{1,2}\s+[а-яё]+\s+\d{4})',text,re.I)
+    m=re.search(r'(?:дата\s+ввода(?:\s*/\s*date\s+of\s+introduction)?|действующ\w*\s+с|ввод(?:ится|ятся)\s+с|вступа(?:ет|ют)\s+в\s+силу\s+с|действу(?:ет|ют)\s+с|effective\s+from)\s*[:\s]*(\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}\s+[а-яё]+\s+\d{4})',text,re.I)
     if not m: return 'UNKNOWN'
     date=valid_date(m.group(1))
     if date!='UNKNOWN': return date

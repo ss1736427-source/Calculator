@@ -34,6 +34,24 @@ for(const [date,route,edition,rate,amount] of cases){
 vm.runInContext("tab=3;render()",ctx);
 assert.equal(vm.runInContext("Engine.compare(rows).length",ctx),20);
 console.log('PASS 20 comparable transitions in actual catalog; standalone UI script executed in DOM test harness');
+// The two rates in the actual DME file are distinct recipient groups, not duplicate tariffs.
+const passes=data.filter(r=>r.airport==='DME'&&r.label==='Постоянный личный пропуск');
+assert.equal(JSON.stringify(passes.map(r=>[r.rate,r.customer_category,r.effective_from]).sort()),JSON.stringify([['5100.00','GOVERNMENT','2026-01-01'],['5900.00','THIRD_PARTY','2026-01-01']]));
+assert.ok(passes.every(r=>!r.price_conflict));
+node('airport').value='DME';node('search').value='Постоянный личный пропуск';
+vm.runInContext("tab=1;render()",ctx);
+const tariffHtml=node('view').innerHTML;
+assert.ok(tariffHtml.includes('Сторонние контрагенты')&&tariffHtml.includes('Государственные учреждения'));
+assert.ok(tariffHtml.includes('01.01.2026')&&!tariffHtml.includes('Дата действия: UNKNOWN'));
+console.log('PASS DME actual two customer categories, dates and grouped tariff card');
+ctx.idx=JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2]),'archive_index.json'),'utf8'));
+ctx.rpt=JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2]),'report.json'),'utf8'));
+vm.runInContext("report={...rpt,archive_index:idx};tab=2;render()",ctx);
+assert.ok(node('view').innerHTML.includes('Извлечь историю OFFLINE')&&node('view').innerHTML.includes('SHA-256'));
+vm.runInContext("tab=5;render()",ctx);
+assert.ok(node('view').innerHTML.includes('Источники и журнал')&&node('view').innerHTML.includes('VVO'));
+console.log('PASS actual archive journal and compact source cards');
+node('search').value='';
 vm.runInContext("$('demo').onclick();renderPlan()",ctx);
 const p=vm.runInContext('currentPlan',ctx);checked=p.groups.map(g=>({dataset:{catalog:g.suggested}}));node('confirmTest').checked=true;node('compute').onclick();
 assert.ok(node('result').innerHTML.includes('72930.00'));

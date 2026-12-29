@@ -1,4 +1,5 @@
-import csv, json, secrets, subprocess, sys, threading, webbrowser
+import csv, hashlib, json, re, secrets, subprocess, sys, threading, webbrowser
+from urllib.parse import urlsplit, parse_qs
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT=Path(__file__).resolve().parent
@@ -10,7 +11,7 @@ def run(mode):
             code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
             if code==0:
                 script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
-                args=['--offline'] if mode=='offline' else []
+                args=['--offline','--all-versions'] if mode=='history' else ['--offline'] if mode=='offline' else []
                 code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
         with lock: state.update(exit_code=code)
     except Exception as e:
@@ -38,12 +39,31 @@ class Handler(BaseHTTPRequestHandler):
                     latest_inputs=[p.stat().st_mtime_ns for p in (current,folder/'archive_candidates.csv') if p.is_file()]
                     fresh=catalog.is_file() and all(catalog.stat().st_mtime_ns>=t for t in latest_inputs)
                     if fresh and (folder/'catalog_report.json').is_file():rpt['catalog']=json.loads((folder/'catalog_report.json').read_text(encoding='utf-8'))
+                    index=folder/'archive_index.json'
+                    rpt['archive_index']=json.loads(index.read_text(encoding='utf-8')) if index.is_file() else {'versions':[]}
+                    rpt['configured_sources']=json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
                     return self.send({'csv':(catalog if fresh else current).read_text(encoding='utf-8-sig'),'report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
+        if urlsplit(self.path).path=='/api/original':
+            # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
+            try:
+                from archive_index import saved_path
+                q=parse_qs(urlsplit(self.path).query);airport=q['airport'][0];digest=q['sha'][0]
+                configured={s['id'] for s in json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))}
+                if airport not in configured or not re.fullmatch(r'[a-f0-9]{64}',digest):raise ValueError('Invalid original')
+                folder=ROOT/'output'/airport
+                histories=json.loads((folder/'versions.json').read_text(encoding='utf-8'))
+                entry=next(e for h in histories.values() for e in h if e.get('sha256')==digest)
+                path=saved_path(folder,entry); body=path.read_bytes()
+                if hashlib.sha256(body).hexdigest()!=digest:raise ValueError('Original hash mismatch')
+                self.send_response(200);self.send_header('Content-Type','application/octet-stream')
+                self.send_header('Content-Disposition',f'attachment; filename="{path.name}"')
+                self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body);return
+            except (OSError,ValueError,KeyError,StopIteration):return self.send({'error':'Original not available or integrity error'},status=404)
         self.send({},status=404)
     def do_POST(self):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)
-        if self.path not in ('/api/run/online','/api/run/offline','/api/run/reindex'): return self.send({},status=404)
+        if self.path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
         with lock:
             if state['running']: return self.send({'error':'running'},status=409)
             state.update(running=True,exit_code=None,error=None)
