@@ -8,6 +8,8 @@ article,section,aside,#view{min-width:0} pre{white-space:pre-wrap;overflow-wrap:
 const U='UNKNOWN';
 const SERVICES=['LANDING','SECURITY','TERMINAL','PASSENGER_HANDLING','PARKING'];
 const ROUTES=['DOMESTIC_MOSCOW','DOMESTIC_EXCEPT_MOSCOW','INTERNATIONAL'];
+const MOSCOW_PETERSBURG_AIRPORTS=new Set(['SVO','VKO','DME','ZIA','LED']);
+const routesForAirport=airport=>!airport||MOSCOW_PETERSBURG_AIRPORTS.has(airport)?ROUTES:ROUTES.slice(1);
 const CONSUMERS=['RUSSIAN_OPERATOR','FOREIGN_OPERATOR'];
 const isTrue=x=>String(x).toLowerCase()==='true';
 const known=x=>!!x&&x!==U;
@@ -24,6 +26,7 @@ function validate(q){
   if(!/^[A-Z0-9]{3,4}$/.test(q.airport||''))errors.push('AIRPORT_REQUIRED');
   if(!validDate(q.date))errors.push('DATE_REQUIRED');
   if(!ROUTES.includes(q.route))errors.push('ROUTE_REQUIRED');
+  else if(!routesForAirport(q.airport).includes(q.route))errors.push('ROUTE_AIRPORT_MISMATCH');
   if(!CONSUMERS.includes(q.consumer))errors.push('CONSUMER_REQUIRED');
   if(!Array.isArray(q.services)||!q.services.length||q.services.some(s=>!SERVICES.includes(s))||new Set(q.services).size!==q.services.length)errors.push('SERVICES_REQUIRED');
   return errors;
@@ -175,7 +178,7 @@ function compare(rows){
   }
   return out;
 }
-return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate};
+return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate,routesForAirport};
 });
 </script>
 <script>
@@ -211,16 +214,22 @@ const serviceNames={LANDING:'Взлёт-посадка',SECURITY:'Авиацио
 const routeNames={DOMESTIC_MOSCOW:'СПб ↔ Москва',DOMESTIC_EXCEPT_MOSCOW:'Остальные внутренние',INTERNATIONAL:'Международные',DOMESTIC:'Внутренние',UNKNOWN:'Не определён'};
 const consumerNames={RUSSIAN_OPERATOR:'Российский эксплуатант',FOREIGN_OPERATOR:'Иностранный эксплуатант',NON_OPERATOR:'Не для эксплуатанта',UNKNOWN:'Не определён'};
 const reasons={SOURCE_URL_UNKNOWN:'Не указана ссылка на источник',AIRPORT_REQUIRED:'Выберите аэропорт',DATE_REQUIRED:'Укажите дату рейса',ROUTE_REQUIRED:'Выберите направление',CONSUMER_REQUIRED:'Выберите категорию эксплуатанта',SERVICES_REQUIRED:'Выберите услуги',CATALOG_REQUIRED:'Нужно переиндексировать каталог',SOURCE_NOT_VERIFIED:'SHA-256 не подтверждён',EVIDENCE_UNAVAILABLE:'Нет сохранённого подтверждения источника',ARCHIVE_ONLY:'Только архивный анализ',PRICE_CONFLICT:'Разные ставки при одинаковой области и дате',OCR_REVIEW:'Нужна сверка OCR',NON_OPERATOR:'Неоператорская услуга',CONSUMER_MISMATCH:'Другая категория',ROUTE_MISMATCH:'Другое направление',TERMINAL_MISMATCH:'Другой терминал',TERMINAL_REQUIRED:'Выберите терминал',SCOPE_OR_DATE_CONFLICT:'Противоречие области действия или дат',INCLUDED_COMPONENT:'Уже входит в сбор',FORMULA_OR_INVALID_RATE:'Нечисловая ставка или формула',UNIT_UNSUPPORTED:'База начисления не поддерживается',CURRENCY_OR_VAT_UNKNOWN:'Валюта или НДС не определены',START_UNKNOWN:'Дата начала неизвестна',FUTURE_RATE:'Ставка ещё не действует',FUTURE_EDITION:'Будущая редакция',EARLIER_EDITION:'Более ранняя редакция этой серии',EDITION_CONFLICT:'Конфликт редакций',EDITION_METADATA_CONFLICT:'Конфликт метаданных редакции',EXPIRED_RATE:'Истекла дата действия ставки',EXPIRED_EDITION:'Истекла дата действия редакции',CONSUMER_UNCONFIRMED:'Категория требует проверки',ROUTE_UNCONFIRMED:'Направление требует проверки',END_UNKNOWN:'Дата окончания не указана',SERIES_UNCONFIRMED:'Связь редакций требует проверки',MANUAL_SOURCE_REVIEW:'Ручной импорт — сверить источник и документ',CHECK_ORIGINAL_TERMS:'Сверить условия оригинала',TEST_CONFIRMATION_REQUIRED:'Подтвердите тестовый режим',DUPLICATE_SELECTION:'Повтор записи',DUPLICATE_SERVICE:'Два варианта одной услуги',SELECTION_NOT_APPLICABLE:'Выбранная строка не подходит',TARIFF_NOT_SELECTED:'Ставка не выбрана',QUANTITY_INVALID:'Не определена база начисления',PARKING_OVERLAP_REVIEW:'Стоянка может входить в посадочный сбор — нужен отдельный контроль'};
-const explain=x=>reasons[x]||x;
+const explain=x=>x==='ROUTE_AIRPORT_MISMATCH'?'Направление СПб ↔ Москва не проходит через выбранный аэропорт':reasons[x]||x;
 let flight={route:'',consumer:'',terminal:'',mass:'',pax:'',hours:'',services:['LANDING']}, currentPlan=null;
 function query(){return {...flight,airport:$('airport').value,date:$('date').value,demo}}
 function options(dict,selected){return '<option value="">Выберите</option>'+Object.entries(dict).map(([k,v])=>!['UNKNOWN','NON_OPERATOR','DOMESTIC'].includes(k)?`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`:'').join('')}
 function flightView(){
+  const airport=$('airport').value;
+  const validRoutes=Engine.routesForAirport(airport);
+  if(!validRoutes.includes(flight.route))flight.route='';
+  const routeOptions=Object.fromEntries(validRoutes.map(r=>[r,r==='DOMESTIC_EXCEPT_MOSCOW'&&validRoutes.length===2?'Внутренние':routeNames[r]]));
+  const scans=rows.filter(r=>r.airport===airport&&active(r)&&r.extraction_method==='OCR_GRID').length;
   return `<section><h2>Расчёт рейса</h2><p class="warn">Тестовый расчёт · НДС не начисляется · эксплуатационное применение заблокировано</p>
   ${!demo&&!rows.some(r=>r.catalog_id)?'<p class="warn">Загрузите catalog.csv или нажмите «Переиндексация». CSV предыдущей версии используется для просмотра.</p>':''}
+  ${scans?`<p class="warn">Строк из сканов в каталоге: ${scans}. Для расчёта требуется сверка с оригиналом. <button id="reviewTariffs">Открыть тарифы</button></p>`:''}
   <div class="flight-grid">
     <label>Категория<select id="fConsumer">${options(consumerNames,flight.consumer)}</select></label>
-    <label>Направление<select id="fRoute">${options(routeNames,flight.route)}</select></label>
+    <label>Направление<select id="fRoute">${options(routeOptions,flight.route)}</select></label>
     <label>Терминал<input id="fTerminal" value="${esc(flight.terminal)}" maxlength="4" placeholder="Например, B"></label>
     <label>MTOW, т<input id="fMass" type="number" step="any" min="0.001" value="${esc(flight.mass)}"></label>
     <label>Пассажиры, чел.<input title="Оплачиваемые пассажиры по ставке" id="fPax" type="number" min="0" step="1" value="${esc(flight.pax)}"></label>
@@ -230,11 +239,12 @@ function flightView(){
   <button id="findRates">Подобрать ставки</button><div id="ratePlan"></div></section>`
 }
 function sourceLink(r){if(r.source_url_status==='UNCONFIRMED'&&r.acquisition==='MANUAL_IMPORT')return '<small>Ссылка на источник не указана</small>';try{let u=new URL(r.url);if(['http:','https:'].includes(u.protocol))return `<a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Оригинал · стр. ${esc(r.page||'—')}</a>`}catch{}return '<small>Синтетический пример / оригинал не подключён</small>'}
+const reviewableScans=g=>g?.rejected.filter(c=>c.reasons.includes('OCR_REVIEW')&&!c.reasons.some(r=>['CONSUMER_MISMATCH','ROUTE_MISMATCH','ARCHIVE_ONLY','NON_OPERATOR'].includes(r)))||[];
 function updateServiceStatuses(plan,result){
   for(const service of Engine.SERVICES){
     const el=$('serviceStatus-'+service);if(!el)continue;
     const g=plan?.groups.find(x=>x.service===service),line=result?.lines.find(x=>x.service===service),blocked=result?.blocked.find(x=>x.service===service);
-    el.textContent=line?num(line.amount)+' '+line.currency:g&&!g.candidates.length?'Нет ставки':blocked?explain(blocked.reason):'';
+    el.textContent=line?num(line.amount)+' '+line.currency:g&&!g.candidates.length?(reviewableScans(g).length?'Сверить OCR':'Нет ставки'):blocked?explain(blocked.reason):'';
     el.className='service-status '+(line?'ok':'warn');
     el.title=g&&!g.candidates.length?'Нет допустимой тестовой ставки; в итог не включена':line?vat(line.vat):'';
   }
@@ -251,7 +261,11 @@ function renderPlan(){
       ${candidates}${g.rejected.length?`<details><summary>Исключено: ${g.rejected.length}</summary><p>${[...counts].map(([k,v])=>esc(explain(k))+': '+v).join(' · ')}</p><div class="scroll" style="max-height:180px">${g.rejected.map(c=>`<p><small>${esc(known(c.row.document_number_hint)?c.row.document_number_hint:'—')} · ${esc(dateText(startDate(c.row)))} · ${esc(c.row.label)} · ${esc(c.row.rate_raw||c.row.rate)} — ${c.reasons.map(explain).map(esc).join('; ')}</small></p>`).join('')}</div></details>`:''}</div>`
   }).join('');
   const missing=currentPlan.groups.filter(g=>!g.candidates.length);
-  const missingInfo=missing.length?`<details><summary class="warn">Без ставки: ${missing.map(g=>esc(serviceNames[g.service])).join(', ')} · не включаются в итог</summary>${missing.map(g=>`<p><small>${esc(serviceNames[g.service])}: ${g.rejected.length?[...new Set(g.rejected.flatMap(c=>c.reasons))].map(explain).map(esc).join(' · '):'Нет извлечённых строк для услуги'}</small></p>`).join('')}</details>`:'';
+  const missingInfo=missing.length?`<details ${groups?'':'open'}><summary class="warn">Не включено в расчёт: ${missing.map(g=>esc(serviceNames[g.service])).join(', ')}</summary>${missing.map(g=>{
+    const scans=reviewableScans(g);
+    const detail=scans.length?`Строк для сверки OCR: ${scans.length} · ${sourceLink(scans[0].row)}`:g.rejected.length?[...new Set(g.rejected.flatMap(c=>c.reasons))].map(explain).map(esc).join(' · '):'Нет извлечённых строк для услуги';
+    return `<p><small>${esc(serviceNames[g.service])}: ${detail}</small></p>`;
+  }).join('')}</details>`:'';
   $('ratePlan').innerHTML=`<div class="plan-top">${missingInfo}${groups?'<label class="confirm"><input type="checkbox" id="confirmTest"> Подтверждаю условия, базу начисления и применимость ставок для теста.</label><button id="compute">Рассчитать выбранные услуги</button><div id="result" aria-live="polite"></div>':'<p class="warn">Нет доступных ставок для расчёта.</p>'}</div>${groups?'<div class="plan-grid">'+groups+'</div>':''}`;
   if(!groups)return;
   $('compute').onclick=()=>{
@@ -264,6 +278,8 @@ function renderPlan(){
 }
 function attachFlight(){
   if(!$('findRates'))return;
+  const review=$('reviewTariffs');
+  if(review)review.onclick=()=>{docFilter=null;tariffFilter='current';$('search').value='';tab=1;render()};
   const invalidate=()=>{currentPlan=null;$('ratePlan').innerHTML='';updateServiceStatuses(null)};
   for(const [id,key] of [['fConsumer','consumer'],['fRoute','route'],['fTerminal','terminal'],['fMass','mass'],['fPax','pax'],['fHours','hours']]){
     $(id).oninput=e=>{flight[key]=key==='terminal'?e.target.value.trim().toUpperCase():e.target.value;invalidate()};

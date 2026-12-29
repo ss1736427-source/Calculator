@@ -4,6 +4,8 @@
 const U='UNKNOWN';
 const SERVICES=['LANDING','SECURITY','TERMINAL','PASSENGER_HANDLING','PARKING'];
 const ROUTES=['DOMESTIC_MOSCOW','DOMESTIC_EXCEPT_MOSCOW','INTERNATIONAL'];
+const MOSCOW_PETERSBURG_AIRPORTS=new Set(['SVO','VKO','DME','ZIA','LED']);
+const routesForAirport=airport=>!airport||MOSCOW_PETERSBURG_AIRPORTS.has(airport)?ROUTES:ROUTES.slice(1);
 const CONSUMERS=['RUSSIAN_OPERATOR','FOREIGN_OPERATOR'];
 const isTrue=x=>String(x).toLowerCase()==='true';
 const known=x=>!!x&&x!==U;
@@ -20,6 +22,7 @@ function validate(q){
   if(!/^[A-Z0-9]{3,4}$/.test(q.airport||''))errors.push('AIRPORT_REQUIRED');
   if(!validDate(q.date))errors.push('DATE_REQUIRED');
   if(!ROUTES.includes(q.route))errors.push('ROUTE_REQUIRED');
+  else if(!routesForAirport(q.airport).includes(q.route))errors.push('ROUTE_AIRPORT_MISMATCH');
   if(!CONSUMERS.includes(q.consumer))errors.push('CONSUMER_REQUIRED');
   if(!Array.isArray(q.services)||!q.services.length||q.services.some(s=>!SERVICES.includes(s))||new Set(q.services).size!==q.services.length)errors.push('SERVICES_REQUIRED');
   return errors;
@@ -171,5 +174,5 @@ function compare(rows){
   }
   return out;
 }
-return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate};
+return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate,routesForAirport};
 });

@@ -23,6 +23,11 @@ test('half-up cents',()=>assert.equal(E.quote([{...seed,rate:'1.005'}],{...q,mas
 test('invalid quantity is blocked',()=>assert.equal(E.quote([seed],{...q,mass:'-1'},['a'],true).status,'BLOCKED'));
 test('included component excluded',()=>assert.equal(E.plan([{...seed,role:'INCLUDED_COMPONENT'}],q).groups[0].state,'BLOCKED'));
 test('OCR excluded',()=>assert.equal(E.plan([{...seed,extraction_method:'OCR_GRID'}],q).groups[0].state,'BLOCKED'));
+test('Moscow to Petersburg cannot be planned through Vladivostok',()=>{
+  assert.deepEqual(E.plan([],{...q,airport:'VVO'}).errors,['ROUTE_AIRPORT_MISMATCH']);
+  assert.deepEqual(E.plan([],{...q,airport:'VVO',route:'DOMESTIC_EXCEPT_MOSCOW'}).errors,[]);
+  assert.ok(E.routesForAirport('LED').includes('DOMESTIC_MOSCOW'));
+});
 test('archive excluded',()=>assert.equal(E.plan([{...seed,archive_only:'True'}],q).groups[0].state,'BLOCKED'));
 test('nonoperator excluded',()=>assert.equal(E.plan([{...seed,consumer_scope:'NON_OPERATOR'}],q).groups[0].state,'BLOCKED'));
 test('source integrity and evidence required',()=>{for(const r of [{...seed,source_integrity:'HASH_MISMATCH'},{...seed,evidence_status:'EVIDENCE_UNAVAILABLE'}])assert.equal(E.plan([r],q).groups[0].state,'BLOCKED')});

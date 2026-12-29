@@ -9,3 +9,10 @@ class NormalizerTests(unittest.TestCase):
         r=enrich(dict(effective_date='2025-01-01',document_effective_hint='2027-01-01'),date(2026,12,28)); self.assertEqual(r['date_basis'],'ROW_EXPLICIT'); self.assertEqual(r['date_state'],'START_REACHED_END_UNKNOWN')
     def test_ambiguous(self):
         self.assertEqual(enrich(dict(label='Стоянка и взлет-посадка'))['service_code_hint'],'UNKNOWN')
+    def test_ocr_units_are_review_hints(self):
+        r=dict(label='Сбор за взлёт-посадку',unit='руб/т M.B.M.',extraction_method='OCR_GRID',calculable=False)
+        normalized=enrich(r)
+        self.assertEqual(normalized['unit_code_hint'],'MTOW_TONNE')
+        self.assertFalse(normalized['calculable'])
+        self.assertEqual(enrich({**r,'unit':'% в час от сбора за взлёт-посадку'})['unit_code_hint'],'PERCENT')
+        self.assertEqual(enrich({**r,'extraction_method':'PDF_TEXT'})['unit_code_hint'],'UNKNOWN')

@@ -12,6 +12,10 @@ def enrich(row, as_of=None):
     unit=r.get('unit','').lower().replace('.','').replace(' ','')
     units={'MTOW_TONNE':r'мвм|максимальн.*взлет', 'PASSENGER':r'пасс', 'HOUR':r'час', 'PERCENT':r'%', 'AIRCRAFT':r'^вс$|воздушноесудно'}
     um=[k for k,v in units.items() if re.search(v,unit)]
+    if r.get('extraction_method')=='OCR_GRID':
+        if not um and re.search(r'[mм][bв][mм]$',unit):um=['MTOW_TONNE']
+        if not um and unit=='py6/nacc':um=['PASSENGER']
+        if 'PERCENT' in um:um=['PERCENT']
     d=r.get('effective_date','UNKNOWN'); basis='ROW_EXPLICIT'
     if d=='UNKNOWN': d=r.get('document_effective_hint','UNKNOWN'); basis='DOCUMENT_HINT'
     try: state='FUTURE' if date.fromisoformat(d)>as_of else 'START_REACHED_END_UNKNOWN'

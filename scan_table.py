@@ -212,9 +212,27 @@ def attach_merged_notes(rows, cells, note_col, words, xs, hr, angle, width, heig
             cells[i]["merged_note_text"]=note
 
 
+def scanned_header(row):
+    from tariff_parser import header
+
+    recognized = header(row)
+    if recognized or len(row) != 6:
+        return recognized
+    # A ruled table can still have a clear «измерения» when OCR mangles
+    # «Единица». Keep the original cells in evidence and check every other
+    # identifying heading before retrying the usual header parser.
+    if not ('№' in row[0] and 'наименование' in row[1].casefold()
+            and 'измерения' in row[2].casefold() and 'стоимость' in row[3].casefold()
+            and 'действия' in row[4].casefold() and 'примечания' in row[5].casefold()):
+        return None
+    normalized = row.copy()
+    normalized[2] = 'Единица измерения'
+    return header(normalized)
+
+
 def extract_scan(page, meta, page_no, tessdata, active=None):
     """OCR one scanned PDF page; never authorizes or silently repairs a rate."""
-    from tariff_parser import header, row_candidates, item_id, doc_date
+    from tariff_parser import row_candidates, item_id
     words,xs,ys,hr,vr,angle,w,h=raster_page(page,tessdata)
     rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
     entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
@@ -222,7 +240,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
            "words":[{**word,"bbox":pdf_box(word["box"],angle,w,h,page.rect)} for word in words],
            "grid_columns":xs,"grid_rows":ys,"rows":cells}
     # Repeated headings are normal; require a recognized tariff header on each scan.
-    found=next(((i,hdr) for i,r in enumerate(rows[:5]) if (hdr:=header(r))),None)
+    found=next(((i,hdr) for i,r in enumerate(rows[:5]) if (hdr:=scanned_header(r))),None)
     if found is None:
         return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
     off,hdr=found
@@ -236,10 +254,16 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     entry["raw_header"]=rows[off]
     out=[]
     rejected=[]
+    section_ids=set()
     for i,r in enumerate(rows[off+1:],off+1):
-        if not item_id(r,hdr):
+        code=item_id(r,hdr)
+        unit=r[hdr['u']]
+        raw=r[hdr['v']]
+        if code and r[hdr['n']] and not unit and not raw:
+            section_ids.add(code)
+        if not code or (code in section_ids and (unit or raw)):
             # Shaded section headings and column numbers are not rates.
-            if r[hdr["u"]] and r[hdr["v"]] and any(c.isdigit() for c in r[hdr["v"]]):
+            if unit and raw and any(c.isdigit() for c in raw):
                 rejected.append({"row":i+1,"reason":"OCR_ITEM_UNREADABLE_OR_MERGED","cells":r})
             continue
         rr=row_candidates([r],hdr,trail,meta,page_no,pdf_box([xs[0],ys[0],xs[-1],ys[-1]],angle,w,h,page.rect),i)

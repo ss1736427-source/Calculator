@@ -3,7 +3,7 @@ from unittest.mock import patch
 import numpy as np
 import pymupdf
 from PIL import Image, ImageDraw
-from scan_table import deskew, grid, reconstruct, attach_merged_notes, extract_scan, pdf_box
+from scan_table import deskew, grid, reconstruct, attach_merged_notes, extract_scan, pdf_box, scanned_header
 from tariff_parser import header, document_scope
 
 
@@ -70,6 +70,14 @@ class ScanTableTests(unittest.TestCase):
                 rows,_,evidence,_=extract_scan(p,{},1,"fixture")
         self.assertEqual(len(rows),1)
         self.assertEqual(len(evidence["rejected_rows"]),1)
+
+    def test_scanned_header_with_damaged_unit_word(self):
+        row=['№п/л', 'Наименование', 'мыша . измерения', 'Стоимость в рублях без НДС',
+             'Дата начала действия', 'Примечания']
+        self.assertIsNone(header(row))
+        self.assertEqual(scanned_header(row)['u'],2)
+        self.assertEqual(row[2],'мыша . измерения')
+        self.assertIsNone(scanned_header([*row[:5],'Произвольный столбец']))
 
     def test_non_operator_scope_and_vat(self):
         self.assertEqual(document_scope("для физических лиц и сторонних организаций"),"NON_OPERATOR")
