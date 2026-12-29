@@ -1,0 +1,116 @@
+"""Local source confirmations for the tested VVO passenger-flight tariff rules."""
+import csv
+import hashlib
+import io
+import json
+import re
+from decimal import Decimal
+from pathlib import Path
+
+from data_collector import now, save_json
+
+
+AIRPORT_532 = '4fff9124bc02cc974540ce40a2d9e36066bb4e2500401da91f25948afe4a9874'
+TERMINAL_797 = '142b875ad2571e2c85fe181ee802b371d6bf1b31d3c232ac652f9f7e06dd4954'
+
+# These profiles cover the original editions inspected for the VVO test. A
+# changed PDF or unreviewed item cannot inherit the calculation rules.
+PROFILES = {
+    (AIRPORT_532, '1.1.3'): ('LANDING', 'MTOW_TONNE', 'AIRPLANE_OVER_12'),
+    (AIRPORT_532, '1.2.3'): ('SECURITY', 'MTOW_TONNE', 'AIRPLANE_OVER_12'),
+    (AIRPORT_532, '2.1.1.1'): ('PASSENGER_HANDLING', 'PASSENGER', 'DOMESTIC_ADULT'),
+    (TERMINAL_797, '1.1.1.1'): ('TERMINAL', 'PASSENGER', 'DOMESTIC_ADULT'),
+    (AIRPORT_532, '1.3'): ('PARKING', 'PERCENT', 'PASSENGER_AIRPLANE_PARKING'),
+}
+
+
+def rate_decimal(value):
+    value = str(value).strip().replace(',', '.')
+    return Decimal(value) if re.fullmatch(r'\d{1,8}(?:\.\d{1,2})?', value) else None
+
+
+def catalog_text(folder):
+    path = folder / 'catalog.csv'
+    inputs = (folder / 'candidates.csv', folder / 'archive_candidates.csv')
+    if not path.is_file() or any(p.is_file() and p.stat().st_mtime_ns > path.stat().st_mtime_ns for p in inputs):
+        return ''
+    return path.read_text(encoding='utf-8-sig')
+
+
+def stored_reviews(folder):
+    path = folder / 'vvo_ocr_reviews.json'
+    if not path.exists():
+        return {}
+    value = json.loads(path.read_text(encoding='utf-8'))
+    return value if isinstance(value, dict) else {}
+
+
+def original_is_valid(folder, sha):
+    try:
+        original = folder / 'VVO' / (sha + '.pdf')
+        return original.is_file() and hashlib.sha256(original.read_bytes()).hexdigest() == sha
+    except OSError:
+        return False
+
+
+def reviewable_rows(folder: Path, contents: str):
+    originals = {}
+    for row in csv.DictReader(io.StringIO(contents), delimiter=';'):
+        if row.get('airport') != 'VVO' or row.get('extraction_method') != 'OCR_GRID':
+            continue
+        sha = row['sha256']
+        profile = PROFILES.get((sha, row.get('item')))
+        if not profile:
+            continue
+        service, unit, rule = profile
+        amount = rate_decimal(row.get('rate_raw', '').replace(' ', ''))
+        if (row.get('page') != '1' or row.get('archive_only', '').casefold() == 'true'
+                or row.get('source_integrity') != 'SHA256_OK' or row.get('evidence_status') != 'EVIDENCE_MATCH'
+                or row.get('document_consumer') != 'RUSSIAN_OPERATOR' or row.get('source_url_status') not in ('ONLINE', 'DECLARED')
+                or row.get('service_code') != service or row.get('unit_code') != unit
+                or row.get('vat') != 'EXCLUDED' or not row.get('rate_bbox') or not amount or not row.get('catalog_id')):
+            continue
+        label = row['label'].casefold()
+        if rule == 'AIRPLANE_OVER_12' and not ('самолет' in label.replace('ё', 'е') and 'свыше 12' in label):
+            continue
+        if rule == 'DOMESTIC_ADULT' and not (row.get('route_scope') == 'DOMESTIC' and 'взрослого пассажира' in label and 'от 12' in label):
+            continue
+        if rule == 'PASSENGER_AIRPLANE_PARKING' and not ('% в час' in row['unit'] and 'сбора за взл' in row['unit']):
+            continue
+        if sha not in originals:
+            originals[sha] = original_is_valid(folder, sha)
+        if not originals[sha]:
+            continue
+        bound_fields = ('catalog_id', 'sha256', 'page', 'item', 'row_bbox', 'rate_bbox', 'label', 'context', 'unit', 'rate_raw',
+                        'effective_from', 'effective_to', 'source_url_status')
+        proof = hashlib.sha256(json.dumps([rule, *(row.get(k) for k in bound_fields)], ensure_ascii=False).encode()).hexdigest()
+        yield dict(id=row['catalog_id'], sha256=sha, item=row['item'], page=row['page'], rate_raw=row['rate_raw'],
+                   label=row['label'], context=row['context'], unit_text=row['unit'], rate=str(amount),
+                   service=service, unit=unit, rule=rule, proof=proof)
+
+
+def review_state(folder, contents):
+    saved = stored_reviews(folder)
+    return [dict(row, verified_at=saved[row['id']]['verified_at']
+                 if saved.get(row['id'], {}).get('proof') == row['proof'] else None)
+            for row in reviewable_rows(folder, contents)]
+
+
+def save_review(folder, request):
+    if not isinstance(request, dict):
+        raise ValueError('Некорректные данные сверки')
+    row = next((r for r in reviewable_rows(folder, catalog_text(folder))
+                if r['id'] == request.get('id') and r['proof'] == request.get('proof')), None)
+    if row is None:
+        raise ValueError('Строка или оригинал изменились. Обновите результаты')
+    reviews = stored_reviews(folder)
+    action = request.get('action')
+    if action == 'revoke':
+        reviews.pop(row['id'], None)
+    elif action == 'confirm' and request.get('checked') is True:
+        if rate_decimal(request.get('rate')) != rate_decimal(row['rate']):
+            raise ValueError('Введённая ставка отличается от извлечённой. Строка остаётся на сверке')
+        reviews[row['id']] = {**row, 'verified_at': now()}
+    else:
+        raise ValueError('Подтвердите сверку строки с оригиналом')
+    save_json(folder / 'vvo_ocr_reviews.json', reviews)

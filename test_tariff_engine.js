@@ -23,6 +23,24 @@ test('half-up cents',()=>assert.equal(E.quote([{...seed,rate:'1.005'}],{...q,mas
 test('invalid quantity is blocked',()=>assert.equal(E.quote([seed],{...q,mass:'-1'},['a'],true).status,'BLOCKED'));
 test('included component excluded',()=>assert.equal(E.plan([{...seed,role:'INCLUDED_COMPONENT'}],q).groups[0].state,'BLOCKED'));
 test('OCR excluded',()=>assert.equal(E.plan([{...seed,extraction_method:'OCR_GRID'}],q).groups[0].state,'BLOCKED'));
+test('confirmed VVO rates stay within the passenger-airplane test profile',()=>{
+  const base={...seed,airport:'VVO',document_route:'UNKNOWN',route_scope:'UNKNOWN',revision_series:'vvo',variant_id:'vvo',
+    catalog_id:'vvo-landing',sha256:'vvo-sha',extraction_method:'OCR_GRID',ocr_verified:true,vvo_rule:'AIRPLANE_OVER_12',rate:'514.00'};
+  const parking={...base,catalog_id:'vvo-parking',service_code:'PARKING',rate_kind:'PERCENT',unit_code:'PERCENT',rate:'5',vvo_rule:'PASSENGER_AIRPLANE_PARKING'};
+  const adult={...base,catalog_id:'vvo-adult',service_code:'PASSENGER_HANDLING',unit_code:'PASSENGER',rate:'292.00',vvo_rule:'DOMESTIC_ADULT'};
+  const query={...q,airport:'VVO',route:'DOMESTIC_EXCEPT_MOSCOW',mass:'250',pax:'250',hours:'1',vvoStandard:true,vvoAdultOnly:true,services:['LANDING','PARKING','PASSENGER_HANDLING']};
+  const items=[base,parking,adult], ids=items.map(r=>r.catalog_id);
+  assert.equal(E.plan([{...base,ocr_verified:false}],query).groups[0].candidates.length,0);
+  assert.equal(E.plan(items,{...query,vvoStandard:false}).groups[0].candidates.length,0);
+  assert.equal(E.plan(items,{...query,mass:'12'}).groups[0].candidates.length,0);
+  assert.equal(E.plan(items,{...query,vvoAdultOnly:false}).groups[2].candidates.length,0);
+  const result=E.quote(items,query,ids,true);
+  assert.equal(result.status,'TEST_VERIFIED');
+  assert.equal(result.publication,'BLOCKED');
+  assert.deepEqual(result.lines.map(r=>r.amount),['128500.00','0.00','73000.00']);
+  assert.equal(E.quote(items,{...query,hours:'4'},ids,true).lines[1].amount,'6425.00');
+  assert.equal(E.quote(items,query,[parking.catalog_id],true).blocked[1].reason,'VVO_PARKING_REQUIRES_LANDING');
+});
 test('Moscow to Petersburg cannot be planned through Vladivostok',()=>{
   assert.deepEqual(E.plan([],{...q,airport:'VVO'}).errors,['ROUTE_AIRPORT_MISMATCH']);
   assert.deepEqual(E.plan([],{...q,airport:'VVO',route:'DOMESTIC_EXCEPT_MOSCOW'}).errors,[]);

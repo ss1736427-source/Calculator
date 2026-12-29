@@ -69,6 +69,8 @@ function cents(a,b){
   return (2n*n+den)/(2n*den);
 }
 const fmt=n=>(n<0n?'-':'')+(n<0n?-n:n)/100n+'.'+String((n<0n?-n:n)%100n).padStart(2,'0');
+const vvoRuleByService={LANDING:'AIRPLANE_OVER_12',SECURITY:'AIRPLANE_OVER_12',TERMINAL:'DOMESTIC_ADULT',PASSENGER_HANDLING:'DOMESTIC_ADULT',PARKING:'PASSENGER_AIRPLANE_PARKING'};
+const verifiedVvo=r=>r.airport==='VVO'&&r.extraction_method==='OCR_GRID'&&r.ocr_verified===true&&!!r.vvo_rule&&r.vvo_rule===vvoRuleByService[r.service_code];
 function checkRow(r,q,editions){
   const reasons=[],review=[];
   const fail=x=>reasons.push(x);
@@ -77,7 +79,16 @@ function checkRow(r,q,editions){
   if(r.evidence_status!=='EVIDENCE_MATCH'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('EVIDENCE_UNAVAILABLE');
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
   if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
-  if(r.extraction_method==='OCR_GRID')fail('OCR_REVIEW');
+  const verified=verifiedVvo(r);
+  const vvoParking=verified&&r.vvo_rule==='PASSENGER_AIRPLANE_PARKING';
+  if(r.extraction_method==='OCR_GRID'&&!verified)fail('OCR_REVIEW');
+  if(verified){
+    if(q.route!=='DOMESTIC_EXCEPT_MOSCOW'||q.consumer!=='RUSSIAN_OPERATOR')fail('ROUTE_MISMATCH');
+    if(q.vvoStandard!==true)fail('VVO_FLIGHT_PROFILE_REQUIRED');
+    const mass=decimal(q.mass);
+    if(!mass||mass.n<=12n*10n**BigInt(mass.scale)||mass.n%(10n**BigInt(mass.scale)))fail('VVO_AIRPLANE_MASS_REQUIRED');
+    if(r.vvo_rule==='DOMESTIC_ADULT'&&q.vvoAdultOnly!==true)fail('VVO_ADULT_PASSENGERS_REQUIRED');
+  }
   if(r.acquisition==='MANUAL_IMPORT'){review.push('MANUAL_SOURCE_REVIEW');if(r.source_url_status==='UNCONFIRMED')fail('SOURCE_URL_UNKNOWN')}
   if(r.consumer_scope==='NON_OPERATOR'||r.document_consumer==='NON_OPERATOR')fail('NON_OPERATOR');
   if(!scopeMatches(r.document_consumer,q.consumer)||!scopeMatches(r.consumer_scope,q.consumer))fail('CONSUMER_MISMATCH');
@@ -85,8 +96,8 @@ function checkRow(r,q,editions){
   if(r.terminal_hint&&r.terminal_hint!==U&&r.terminal_hint!==q.terminal)fail(q.terminal?'TERMINAL_MISMATCH':'TERMINAL_REQUIRED');
   if(String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))fail('SCOPE_OR_DATE_CONFLICT');
   if(r.role==='INCLUDED_COMPONENT')fail('INCLUDED_COMPONENT');
-  if(r.rate_kind!=='NUMERIC'||!decimal(r.rate))fail('FORMULA_OR_INVALID_RATE');
-  if(!['MTOW_TONNE','PASSENGER','HOUR','AIRCRAFT'].includes(r.unit_code))fail('UNIT_UNSUPPORTED');
+  if(r.rate_kind!==(vvoParking?'PERCENT':'NUMERIC')||!decimal(r.rate))fail('FORMULA_OR_INVALID_RATE');
+  if(!['MTOW_TONNE','PASSENGER','HOUR','AIRCRAFT'].includes(r.unit_code)&&!(vvoParking&&r.unit_code==='PERCENT'))fail('UNIT_UNSUPPORTED');
   if(!['RUB','USD','EUR'].includes(r.currency)||!['INCLUDED','EXCLUDED'].includes(r.vat))fail('CURRENCY_OR_VAT_UNKNOWN');
   if(!validDate(r.effective_from))fail('START_UNKNOWN');
   else if(r.effective_from>q.date)fail('FUTURE_RATE');
@@ -130,6 +141,22 @@ function quote(rows,q,selectedIds,confirmed){
   for(const service of q.services){
     const r=choices.get(service);
     if(!r){blocked.push({service,reason:'TARIFF_NOT_SELECTED'});continue;}
+    if(verifiedVvo(r)&&r.vvo_rule==='PASSENGER_AIRPLANE_PARKING'){
+      const hours=decimal(q.hours),landing=choices.get('LANDING'),mass=decimal(q.mass);
+      if(!hours){blocked.push({service,reason:'QUANTITY_INVALID'});continue;}
+      if(!landing||!verifiedVvo(landing)||landing.sha256!==r.sha256||!mass){blocked.push({service,reason:'VVO_PARKING_REQUIRES_LANDING'});continue;}
+      // Paragraphs 32, 40 and 43 of Order 149. Passenger aircraft in the
+      // standard scenario. Subtract the included time and 15 minutes, then
+      // round positive billable time to the nearest hour (half up).
+      const scale=10n**BigInt(hours.scale),minutes=hours.n*60n-195n*scale;
+      const paid=minutes>0n?(minutes+30n*scale)/(60n*scale):0n;
+      const landingCents=cents(decimal(landing.rate),mass);
+      const amount=cents(decimal(r.rate),{n:landingCents*paid,scale:4});
+      const key=r.currency+' / '+r.vat;
+      totals.set(key,(totals.get(key)||0n)+amount);
+      lines.push({service,id:r.catalog_id,label:r.label,rate:r.rate+'% от сбора за взлёт-посадку',quantity:String(paid)+' оплач. ч',amount:fmt(amount),currency:r.currency,vat:r.vat,url:r.url,page:r.page,document_number:r.document_number_hint,source_hash:r.sha256,effective_from:r.effective_from,effective_to:r.effective_to});
+      continue;
+    }
     const raw={MTOW_TONNE:q.mass,PASSENGER:q.pax,HOUR:q.hours,AIRCRAFT:'1'}[r.unit_code];
     let qty=decimal(raw),quantityLabel=String(raw??'');
     if(!qty||(r.unit_code==='MTOW_TONNE'&&qty.n===0n)||(r.unit_code==='PASSENGER'&&qty.n%(10n**BigInt(qty.scale))!==0n)){blocked.push({service,reason:'QUANTITY_INVALID'});continue;}

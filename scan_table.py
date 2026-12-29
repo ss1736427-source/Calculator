@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from PIL import ImageOps
 import pymupdf
 
 from ocr_support import embedded_tessdata_path
@@ -153,14 +154,15 @@ def pdf_box(box, angle, width, height, rect):
             round(min(rect.y1,max(y for x,y in points)),2)]
 
 
-def raster_page(page, tessdata):
+def raster_page(page, tessdata, keep_image=False):
     if page.rect.width*page.rect.height*(DPI/72)**2 > PIXEL_LIMIT:
         raise ValueError("Page exceeds OCR pixel limit")
     p = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY, alpha=False)
     img, angle = deskew(Image.frombytes("L", (p.width, p.height), p.samples))
     clean, xs, ys, hr, vr = grid(img)
     words = read_words(clean, tessdata)
-    return words, xs, ys, hr, vr, angle, p.width, p.height
+    raster = (words, xs, ys, hr, vr, angle, p.width, p.height)
+    return (*raster, clean) if keep_image else raster
 
 
 def reconstruct(words, xs, ys, hr, angle, width, height, rect):
@@ -230,10 +232,63 @@ def scanned_header(row):
     return header(normalized)
 
 
+def reread_vvo_airport_table(image, rows, cells, xs, first, tessdata):
+    """Use separated numeric and text cells for the airport's six-column form."""
+    from scan_digits import read_numeric_cell
+    from tariff_parser import header
+
+    def bounds(index, col):
+        return xs[col], cells[index]['y0'], xs[col+1], cells[index]['y1']
+
+    def text_cell(index, col):
+        x0, y0, x1, y1 = bounds(index, col)
+        crop = image.crop((x0+7, y0+5, x1-7, y1-5))
+        return text_of(read_words(ImageOps.expand(crop, border=18, fill=255), tessdata))
+
+    header_cells = [text_cell(first, j) for j in range(6)]
+    parsed = header(header_cells)
+    if not parsed or (parsed['n'], parsed['u'], parsed['v'], parsed['date'], parsed['note'], parsed['currency']) != (1, 2, 3, 4, 5, 'RUB'):
+        return None
+
+    corrected = [row.copy() for row in rows]
+    uncertain = []
+    corrected[first] = header_cells
+    for i in range(first+1, len(rows)):
+        code = read_numeric_cell(image, *bounds(i, 0), r'\d+(?:\.\d+){1,4}\.?')
+        corrected[i][0] = code
+        amount_pattern = r'\d{1,8}\.\d{2}'
+        date_pattern = r'\d{2}\.\d{2}\.\d{4}'
+        amount_digits = read_numeric_cell(image, *bounds(i, 3), amount_pattern, thresholds=(175, 190, 205))
+        if not code:
+            if amount_digits or any(ch.isdigit() for ch in rows[i][3]):
+                uncertain.append({'row':i+1, 'reason':'OCR_ITEM_UNREADABLE', 'cells':rows[i]})
+            continue
+        corrected[i][1] = text_cell(i, 1)
+        if not amount_digits and not rows[i][3]:
+            continue
+        corrected[i][2] = text_cell(i, 2)
+        amount = text_cell(i, 3)
+        date = text_cell(i, 4)
+        date_digits = read_numeric_cell(image, *bounds(i, 4), date_pattern, thresholds=(175, 190, 205)) if date else ''
+        # A numeric value needs agreement with a separate glyph read. No
+        # amount or effective date is inferred from adjacent rows.
+        for col, value, digit_read in ((3, amount, amount_digits), (4, date, date_digits)):
+            compact = value.replace(' ', '')
+            corrected[i][col] = compact if compact and compact == digit_read else ''
+        if not corrected[i][3] or not corrected[i][4]:
+            uncertain.append({'row':i+1, 'reason':'OCR_NUMERIC_CELL_UNCERTAIN', 'cells':rows[i]})
+        cells[i]['isolated_ocr'] = {
+            'item': code, 'label': corrected[i][1], 'unit': corrected[i][2],
+            'rate': amount, 'date': date, 'rate_agreed': bool(corrected[i][3]), 'date_agreed': bool(corrected[i][4]),
+        }
+    return corrected, parsed, uncertain
+
+
 def extract_scan(page, meta, page_no, tessdata, active=None):
     """OCR one scanned PDF page; never authorizes or silently repairs a rate."""
     from tariff_parser import row_candidates, item_id
-    words,xs,ys,hr,vr,angle,w,h=raster_page(page,tessdata)
+    separate=meta.get('airport')=='VVO' and page_no==1
+    words,xs,ys,hr,vr,angle,w,h,*image=raster_page(page,tessdata,keep_image=True) if separate else raster_page(page,tessdata)
     rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
     entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
            "rotation_degrees":angle,"dpi":DPI,"ocr_backend":next((word.get("backend") for word in words if word.get("backend")),"UNKNOWN"),
@@ -244,6 +299,15 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     if found is None:
         return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
     off,hdr=found
+    isolated=False
+    isolated_rejected=[]
+    page_text=entry['text'].casefold()
+    if image and len(xs)==7 and 'международный аэропорт владивосток' in page_text and 'для российских эксплуатантов' in page_text:
+        reread=reread_vvo_airport_table(image[0],rows,cells,xs,off,tessdata)
+        if reread is not None:
+            rows,hdr,isolated_rejected=reread
+            isolated=True
+            entry['numeric_read']='ISOLATED_CELLS'
     sig=tuple(hdr[k] for k in ("n","u","v","cur","date","note","conditions","vat","currency","width"))
     relative=[x/w for x in xs]
     trail={}
@@ -253,7 +317,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     entry["recognized_header_row"]=off+1
     entry["raw_header"]=rows[off]
     out=[]
-    rejected=[]
+    rejected=isolated_rejected
     section_ids=set()
     for i,r in enumerate(rows[off+1:],off+1):
         code=item_id(r,hdr)
@@ -274,10 +338,10 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
                        ocr_review="REQUIRED",ocr_backend=entry["ocr_backend"])
             if "merged_note_bbox" in cells[i]:
                 rec["note_bbox"]=cells[i]["merged_note_bbox"]
-            if rec["rate_kind"] in ("NUMERIC","PERCENT") and (rate_cell["min_confidence"] is None or rate_cell["min_confidence"]<50):
+            if rec["rate_kind"] in ("NUMERIC","PERCENT") and (isolated or rate_cell["min_confidence"] is None or rate_cell["min_confidence"]<50):
                 rec["rate"]=""
                 rec["rate_kind"]="OCR_UNCERTAIN"
-                rec["ocr_review"]="CONFIDENCE_UNAVAILABLE" if rate_cell["min_confidence"] is None else "LOW_RATE_CONFIDENCE"
+                rec["ocr_review"]="CONFIDENCE_UNAVAILABLE" if isolated or rate_cell["min_confidence"] is None else "LOW_RATE_CONFIDENCE"
             out.append(rec)
     entry["rejected_rows"]=rejected
     issues=[{"page":page_no,"issue":"OCR_GRID_REVIEW_REQUIRED","candidates":len(out),"rejected_rows":len(rejected)}]

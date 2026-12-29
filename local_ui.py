@@ -61,7 +61,10 @@ class Handler(BaseHTTPRequestHandler):
                     rpt['document_action']=json.loads(action.read_text(encoding='utf-8')) if action.is_file() else None
                     from data_collector import CANDIDATE_FIELDS
                     selected=catalog if fresh else current
-                    return self.send({'csv':selected.read_text(encoding='utf-8-sig') if selected.is_file() else ';'.join(CANDIDATE_FIELDS)+'\n','report':rpt})
+                    contents=selected.read_text(encoding='utf-8-sig') if selected.is_file() else ';'.join(CANDIDATE_FIELDS)+'\n'
+                    from vvo_review import review_state
+                    rpt['vvo_ocr_reviews']=review_state(folder,contents) if fresh else []
+                    return self.send({'csv':contents,'report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
         if urlsplit(self.path).path=='/api/original':
             # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
@@ -83,6 +86,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)
         path=urlsplit(self.path).path
+        if path=='/api/vvo-review':
+            from vvo_review import save_review
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=4096:raise ValueError('Некорректный размер запроса')
+                request=json.loads(self.rfile.read(length))
+                with lock:
+                    if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
+                    save_review(ROOT/'output',request)
+                return self.send({'saved':True})
+            except (OSError,ValueError,TypeError) as e:
+                return self.send({'error':str(e)},status=400)
         if path in ('/api/import','/api/replay'):
             from document_import import get_source,validate_upload
             from data_collector import LIMIT
