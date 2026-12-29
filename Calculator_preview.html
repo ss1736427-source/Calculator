@@ -1,21 +1,257 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BlueSky Calculator</title><style>
 :root{color-scheme:dark;--bg:#050a12;--panel:#08111d;--card:#0c1725;--hover:#111f30;--blue:#168bff;--cyan:#35b9ff;--text:#f2f6fa;--muted:#aab7c6;--edge:#168bff46;--hair:#90b8dc2c;font:400 15px/1.45 Roboto,'Segoe UI',Arial,sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);padding:14px}header,nav,section,aside,footer,.tools{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:14px}header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;background:#050d18}h1{font-size:25px;font-style:italic;font-weight:400;margin:0}h1 b{color:var(--cyan)}small,label,footer{color:var(--muted)}main{display:grid;grid-template-columns:190px minmax(0,1fr);gap:12px;min-height:80vh}nav button{display:block;width:100%;text-align:left;margin-bottom:8px}button,input,select{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--edge);border-radius:8px;padding:9px}button{cursor:pointer}button:hover,button.active{background:var(--hover);border-color:var(--cyan);color:var(--cyan)}.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.tools input[type=search]{flex:1;min-width:130px}.columns{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(240px,1fr);gap:12px}h2{font-size:17px;font-weight:400;margin:0 0 15px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;border-bottom:1px solid var(--hair)}th{color:var(--muted);font-size:12px;font-weight:400}tbody tr{cursor:pointer}tbody tr:hover,tr.selected{background:var(--hover)}.rate{font-size:34px;color:var(--cyan)}.warn{color:#d5a24d}.ok{color:#3bc98a}.scroll{overflow:auto;max-height:65vh}footer{margin-top:12px;font-size:12px}a{color:var(--cyan)}p{overflow-wrap:anywhere}svg{width:100%;height:150px} @media(max-width:900px){main{grid-template-columns:1fr}nav{display:flex;overflow:auto;gap:6px}nav button{width:auto;white-space:nowrap;margin:0}.columns{grid-template-columns:1fr}}
-article,section,aside,#view{min-width:0} pre{white-space:pre-wrap;overflow-wrap:anywhere} td{overflow-wrap:anywhere} .tools>*{max-width:100%} .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.metrics>div{background:var(--card);padding:12px;border-radius:8px} th{position:sticky;top:0;background:var(--panel)} input[type=number]{width:120px} @media(max-width:1100px){.columns{grid-template-columns:1fr}} </style><header><h1><b>BlueSky</b> Calculator</h1><small>ПРОМЕЖУТОЧНАЯ ВЕРСИЯ · 0.5.1 UI · TEST_VERIFIED</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><input id="search" type="search" placeholder="Поиск услуги"><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Отчёт JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script>
+article,section,aside,#view{min-width:0} pre{white-space:pre-wrap;overflow-wrap:anywhere} td{overflow-wrap:anywhere} .tools>*{max-width:100%} .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.metrics>div{background:var(--card);padding:12px;border-radius:8px} th{position:sticky;top:0;background:var(--panel)} input[type=number]{width:120px} @media(max-width:1100px){.columns{grid-template-columns:1fr}} .flight-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}.flight-grid label{display:flex;flex-direction:column;gap:6px}.flight-grid input,.flight-grid select{width:100%;min-width:0}.service-list{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.service-pill{padding:7px 10px;background:var(--card);border:1px solid var(--hair);border-radius:8px}.plan-group{border-top:1px solid var(--edge);margin-top:16px;padding-top:12px}.plan-group h3{margin:0 0 6px;font-size:16px;font-weight:400}.rate-choice{background:var(--card);border:1px solid var(--hair);border-radius:8px;margin:8px 0;padding:12px}.rate-choice b{color:var(--cyan);font-size:17px;font-weight:500}.rate-choice small,td small{display:block;color:var(--muted);margin:5px 0}.rate-choice details,.plan-group details{margin-top:8px;color:var(--muted)}.confirm{display:block;padding:12px 0;max-width:850px}#ratePlan{margin-top:12px}#result{margin-top:12px}#result .rate small{font-size:13px}</style><header><h1><b>BlueSky</b> Calculator</h1><small>v0.8-dev1 · TEST_VERIFIED</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><input id="search" type="search" placeholder="Поиск услуги"><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Отчёт JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script id="tariff-engine">
+/* BlueSky v0.8-dev1. Deterministic TEST-only selection and decimal arithmetic. */
+(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BlueSkyTariff=api;})(typeof globalThis==='object'?globalThis:this,function(){
+'use strict';
+const U='UNKNOWN';
+const SERVICES=['LANDING','SECURITY','TERMINAL','PASSENGER_HANDLING','PARKING'];
+const ROUTES=['DOMESTIC_MOSCOW','DOMESTIC_EXCEPT_MOSCOW','INTERNATIONAL'];
+const CONSUMERS=['RUSSIAN_OPERATOR','FOREIGN_OPERATOR'];
+const isTrue=x=>String(x).toLowerCase()==='true';
+const known=x=>!!x&&x!==U;
+function validDate(x){
+  if(typeof x!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x))return false;
+  const d=new Date(x+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===x;
+}
+function routeMatches(scope,route){
+  return !known(scope)||scope===route||(scope==='DOMESTIC'&&route.startsWith('DOMESTIC_'));
+}
+function scopeMatches(scope,consumer){return !known(scope)||scope===consumer;}
+function validate(q){
+  const errors=[];
+  if(!/^[A-Z0-9]{3,4}$/.test(q.airport||''))errors.push('AIRPORT_REQUIRED');
+  if(!validDate(q.date))errors.push('DATE_REQUIRED');
+  if(!ROUTES.includes(q.route))errors.push('ROUTE_REQUIRED');
+  if(!CONSUMERS.includes(q.consumer))errors.push('CONSUMER_REQUIRED');
+  if(!Array.isArray(q.services)||!q.services.length||q.services.some(s=>!SERVICES.includes(s))||new Set(q.services).size!==q.services.length)errors.push('SERVICES_REQUIRED');
+  return errors;
+}
+// This is an edition proposal, not proof that the previous document was repealed.
+function editionStates(rows,q){
+  const series=new Map(),states=new Map();
+  for(const r of rows){
+    if(r.airport!==q.airport||!r.sha256||!r.revision_series)continue;
+    if(!scopeMatches(r.document_consumer,q.consumer)||!routeMatches(r.document_route,q.route))continue;
+    const k=r.revision_series;
+    if(!series.has(k))series.set(k,new Map());
+    const docs=series.get(k),prev=docs.get(r.sha256);
+    if(!prev)docs.set(r.sha256,{start:r.document_start,end:r.document_end,basis:r.series_basis,conflict:false});
+    else if(prev.start!==r.document_start||prev.end!==r.document_end||prev.basis!==r.series_basis)prev.conflict=true;
+  }
+  for(const [key,docs] of series){
+    const ordered=[...docs.entries()];
+    const reached=ordered.filter(([,d])=>validDate(d.start)&&d.start<=q.date);
+    const latest=reached.map(([,d])=>d.start).sort().at(-1);
+    const unknown=ordered.filter(([,d])=>!validDate(d.start));
+    const sameDay=reached.filter(([,d])=>d.start===latest);
+    for(const [sha,d] of ordered){
+      let state='CANDIDATE';
+      if(d.conflict)state='EDITION_METADATA_CONFLICT';
+      else if(validDate(d.start)&&d.start>q.date)state='FUTURE_EDITION';
+      else if(ordered.length>1&&(unknown.length||sameDay.length>1))state='EDITION_CONFLICT';
+      else if(ordered.length>1&&latest&&d.start!==latest)state='EARLIER_EDITION';
+      else if(validDate(d.end)&&d.end<q.date)state='EXPIRED_EDITION';
+      states.set(key+'|'+sha,state);
+    }
+  }
+  return states;
+}
+function decimal(s,maxScale=6){
+  const raw=String(s??'').trim();
+  if(!/^\d{1,15}(?:[.,]\d{1,6})?$/.test(raw))return null;
+  const [whole,fraction='']=raw.replace(',','.').split('.');
+  if(fraction.length>maxScale)return null;
+  return {n:BigInt(whole+fraction),scale:fraction.length};
+}
+function cents(a,b){
+  const n=a.n*b.n*100n,den=10n**BigInt(a.scale+b.scale);
+  return (2n*n+den)/(2n*den);
+}
+const fmt=n=>(n<0n?'-':'')+(n<0n?-n:n)/100n+'.'+String((n<0n?-n:n)%100n).padStart(2,'0');
+function checkRow(r,q,editions){
+  const reasons=[],review=[];
+  const fail=x=>reasons.push(x);
+  if(!r.catalog_id||!r.variant_id||!r.revision_series||!r.sha256)fail('CATALOG_REQUIRED');
+  if(r.source_integrity!=='SHA256_OK'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('SOURCE_NOT_VERIFIED');
+  if(r.evidence_status!=='EVIDENCE_MATCH'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('EVIDENCE_UNAVAILABLE');
+  if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
+  if(r.extraction_method==='OCR_GRID')fail('OCR_REVIEW');
+  if(r.consumer_scope==='NON_OPERATOR'||r.document_consumer==='NON_OPERATOR')fail('NON_OPERATOR');
+  if(!scopeMatches(r.document_consumer,q.consumer)||!scopeMatches(r.consumer_scope,q.consumer))fail('CONSUMER_MISMATCH');
+  if(!routeMatches(r.document_route,q.route)||!routeMatches(r.route_scope,q.route))fail('ROUTE_MISMATCH');
+  if(r.terminal_hint&&r.terminal_hint!==U&&r.terminal_hint!==q.terminal)fail(q.terminal?'TERMINAL_MISMATCH':'TERMINAL_REQUIRED');
+  if(String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))fail('SCOPE_OR_DATE_CONFLICT');
+  if(r.role==='INCLUDED_COMPONENT')fail('INCLUDED_COMPONENT');
+  if(r.rate_kind!=='NUMERIC'||!decimal(r.rate))fail('FORMULA_OR_INVALID_RATE');
+  if(!['MTOW_TONNE','PASSENGER','HOUR','AIRCRAFT'].includes(r.unit_code))fail('UNIT_UNSUPPORTED');
+  if(!['RUB','USD','EUR'].includes(r.currency)||!['INCLUDED','EXCLUDED'].includes(r.vat))fail('CURRENCY_OR_VAT_UNKNOWN');
+  if(!validDate(r.effective_from))fail('START_UNKNOWN');
+  else if(r.effective_from>q.date)fail('FUTURE_RATE');
+  if(validDate(r.effective_to)&&r.effective_to<q.date)fail('EXPIRED_RATE');
+  const ed=editions.get(r.revision_series+'|'+r.sha256);
+  if(ed&&ed!=='CANDIDATE')fail(ed);
+  if(!known(r.consumer_scope)||!known(r.document_consumer))review.push('CONSUMER_UNCONFIRMED');
+  if(!known(r.route_scope)||!known(r.document_route))review.push('ROUTE_UNCONFIRMED');
+  if(!validDate(r.effective_to))review.push('END_UNKNOWN');
+  if(r.series_basis!=='EXPLICIT_CONTEXT')review.push('SERIES_UNCONFIRMED');
+  if(r.conditions||r.row_note||r.context||r.label)review.push('CHECK_ORIGINAL_TERMS');
+  return {row:r,reasons:[...new Set(reasons)],review:[...new Set(review)],eligible:reasons.length===0};
+}
+function plan(rows,q){
+  const errors=validate(q);
+  if(errors.length)return {errors,groups:[],publication:'BLOCKED'};
+  const states=editionStates(rows,q);
+  const groups=q.services.map(service=>{
+    const candidates=rows.filter(r=>r.airport===q.airport&&r.service_code===service).map(r=>checkRow(r,q,states));
+    const possible=candidates.filter(c=>c.eligible);
+    // Never automatically choose one of two service alternatives, even if the price is equal.
+    const suggested=possible.length===1?possible[0].row.catalog_id:null;
+    return {service,candidates:possible,rejected:candidates.filter(c=>!c.eligible),suggested,
+      state:possible.length===0?'BLOCKED':suggested?'PROPOSED':'CHOICE_REQUIRED'};
+  });
+  return {errors:[],groups,publication:'BLOCKED'};
+}
+function quote(rows,q,selectedIds,confirmed){
+  const p=plan(rows,q),lines=[],blocked=[],totals=new Map();
+  if(p.errors.length)return {status:'BLOCKED',errors:p.errors,lines,blocked,totals:[],publication:'BLOCKED'};
+  if(!confirmed)return {status:'BLOCKED',errors:['TEST_CONFIRMATION_REQUIRED'],lines,blocked,totals:[],publication:'BLOCKED'};
+  if(!Array.isArray(selectedIds)||new Set(selectedIds).size!==selectedIds.length)return {status:'BLOCKED',errors:['DUPLICATE_SELECTION'],lines,blocked,totals:[],publication:'BLOCKED'};
+  const choices=new Map();
+  for(const id of selectedIds){
+    const matches=p.groups.flatMap(g=>g.candidates.filter(c=>c.row.catalog_id===id));
+    if(matches.length!==1)return {status:'BLOCKED',errors:['SELECTION_NOT_APPLICABLE'],lines,blocked,totals:[],publication:'BLOCKED'};
+    const r=matches[0].row;
+    if(choices.has(r.service_code))return {status:'BLOCKED',errors:['DUPLICATE_SERVICE'],lines,blocked,totals:[],publication:'BLOCKED'};
+    choices.set(r.service_code,r);
+  }
+  for(const service of q.services){
+    const r=choices.get(service);
+    if(!r){blocked.push({service,reason:'TARIFF_NOT_SELECTED'});continue;}
+    const raw={MTOW_TONNE:q.mass,PASSENGER:q.pax,HOUR:q.hours,AIRCRAFT:'1'}[r.unit_code];
+    let qty=decimal(raw),quantityLabel=String(raw??'');
+    if(!qty||(r.unit_code==='MTOW_TONNE'&&qty.n===0n)||(r.unit_code==='PASSENGER'&&qty.n%(10n**BigInt(qty.scale))!==0n)){blocked.push({service,reason:'QUANTITY_INVALID'});continue;}
+    // Over-time parking cannot be blindly multiplied by total parking if the landing charge includes it.
+    if(service==='PARKING'&&choices.has('LANDING')){
+      const landing=choices.get('LANDING');
+      if(/стоянк|parking/i.test((landing.label||'')+' '+(landing.context||'')+' '+(landing.row_note||''))){
+        blocked.push({service,reason:'PARKING_OVERLAP_REVIEW'});continue;
+      }
+    }
+    const value=cents(decimal(r.rate),qty),key=r.currency+' / '+r.vat;
+    totals.set(key,(totals.get(key)||0n)+value);
+    lines.push({service,id:r.catalog_id,label:r.label,rate:r.rate,quantity:quantityLabel,amount:fmt(value),currency:r.currency,vat:r.vat,url:r.url,page:r.page,
+      document_number:r.document_number_hint,source_hash:r.sha256,effective_from:r.effective_from,effective_to:r.effective_to});
+  }
+  return {status:blocked.length?(lines.length?'PARTIAL':'BLOCKED'):'TEST_VERIFIED',errors:[],lines,blocked,
+    totals:[...totals].map(([key,v])=>({key,amount:fmt(v)})),publication:'BLOCKED'};
+}
+function exactDelta(x,y){
+  const scale=Math.max(x.scale,y.scale,2),n=y.n*10n**BigInt(scale-y.scale)-x.n*10n**BigInt(scale-x.scale);
+  const digits=String(n<0n?-n:n).padStart(scale+1,'0');
+  return (n<0n?'-':'')+digits.slice(0,-scale)+'.'+digits.slice(-scale);
+}
+function compare(rows){
+  const groups=new Map();
+  for(const r of rows){
+    if(r.series_basis!=='EXPLICIT_CONTEXT'||!r.variant_id||r.source_integrity!=='SHA256_OK'||r.evidence_status!=='EVIDENCE_MATCH'||r.extraction_method==='OCR_GRID'||r.role==='INCLUDED_COMPONENT'||r.rate_kind!=='NUMERIC'||!validDate(r.effective_from)||!validDate(r.document_start)||!decimal(r.rate)||String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))continue;
+    if(!groups.has(r.variant_id))groups.set(r.variant_id,[]);
+    groups.get(r.variant_id).push(r);
+  }
+  const out=[];
+  for(const group of groups.values()){
+    const sorted=group.sort((a,b)=>a.effective_from.localeCompare(b.effective_from));
+    // Ambiguous same-date documents are not a comparable sequence.
+    if(sorted.length<2||new Set(sorted.map(r=>r.sha256)).size!==sorted.length||new Set(sorted.map(r=>r.effective_from)).size!==sorted.length)continue;
+    for(let i=1;i<sorted.length;i++){
+      const a=sorted[i-1],b=sorted[i],x=decimal(a.rate),y=decimal(b.rate);
+      out.push({airport:b.airport,service:b.service_code,label:b.label,route:b.route_scope,consumer:b.consumer_scope,
+        from:a.effective_from,to:b.effective_from,old:a.rate,next:b.rate,delta:exactDelta(x,y),currency:b.currency,vat:b.vat,
+        old_document:a.document_number_hint,new_document:b.document_number_hint,old_url:a.url,new_url:b.url,old_sha:a.sha256,new_sha:b.sha256});
+    }
+  }
+  return out;
+}
+return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate};
+});
+</script>
+<script>
 const $=id=>document.getElementById(id),tabs=['Обзор','Тарифы','Архив','Аналитика','Расчёт рейса','Источники','Контроль данных','Настройки'];let rows=[],report=null,tab=1,selected=null,demo=false;const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const num=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});$('date').value=new Date().toISOString().slice(0,10);
 function csv(s){let out=[],r=[],v='',q=false;s=s.replace(/^\uFEFF/,'');for(let i=0;i<s.length;i++){let c=s[i];if(c==='"'){if(q&&s[i+1]==='"'){v+='"';i++}else q=!q}else if(!q&&c===';'){r.push(v);v=''}else if(!q&&c==='\n'){r.push(v.replace(/\r$/,''));out.push(r);r=[];v=''}else v+=c}if(v||r.length){r.push(v);out.push(r)}if(q)throw Error('Незакрытая кавычка CSV');let h=out.shift()||[];if(!['airport','label','rate','calculable'].every(k=>h.includes(k)))throw Error('Ожидается candidates.csv коллектора');return out.filter(r=>r.some(Boolean)).map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]??''])))}
 function setRows(r,d){rows=r;demo=d;selected=null;$('airport').innerHTML='<option value="">Все аэропорты</option>'+[...new Set(rows.map(r=>r.airport))].map(a=>`<option>${esc(a)}</option>`).join('');render()}
 function visible(){return rows.filter(r=>(!$('airport').value||r.airport===$('airport').value)&&String(r.label).toLowerCase().includes($('search').value.toLowerCase()))}function table(rs){return '<div class="scroll"><table><thead><tr><th>Услуга</th><th>Ставка</th><th>Статус</th></tr></thead><tbody>'+rs.map(r=>`<tr data-i="${rows.indexOf(r)}" class="${r===selected?'selected':''}"><td>${esc(r.label)}</td><td>${esc(r.rate_raw||r.rate||'—')} ${esc(r.currency)}</td><td class="warn">${esc(r.status||'REVIEW')}</td></tr>`).join('')+'</tbody></table></div>'}function card(r){if(!r)return '<aside>Выберите запись</aside>';let u;try{u=new URL(r.url);if(!['http:','https:'].includes(u.protocol))u=null}catch{}return `<aside><h2>Карточка тарифа</h2><p>${esc(r.label)}</p><div class="rate">${esc(r.rate||'—')} ${esc(r.currency)}</div><small>${esc(r.unit)} · ${esc(r.vat)}</small><p>Дата действия: ${esc(r.effective_date||'UNKNOWN')}</p><p>${esc(r.conditions||r.row_note||'Условия не подтверждены')}</p><p>Страница: ${esc(r.page||'—')}</p>${r.extraction_method==='OCR_GRID'?`<p class="warn">OCR · требуется сверка с оригиналом</p><p>Координаты ставки: ${esc(r.rate_bbox||'—')}</p><p>Уверенность OCR ставки: ${esc(r.ocr_rate_confidence||'—')}</p>`:''}${r.document_scope_hint==='NON_OPERATOR'?'<p class="warn">Для физических лиц / не для эксплуатантов</p>':''}${u?`<a href="${esc(u.href)}" target="_blank" rel="noopener">Оригинальный документ</a>`:'<small>Документ не подключён</small>'}<p class="warn">${demo?'Демонстрация':'REVIEW · допуск к расчёту не подтверждён'}</p></aside>`}
-function flightRows(){return rows.filter(r=>(!$('airport').value||r.airport===$('airport').value)&&String(r.archive_only).toLowerCase()!=='true'&&r.extraction_method!=='OCR_GRID'&&r.document_scope_hint!=='NON_OPERATOR'&&r.rate_kind==='NUMERIC'&&['MTOW_TONNE','PASSENGER','HOUR','AIRCRAFT'].includes(r.unit_code_hint)&&/взл[её]т|посадк|стоянк|аэровокзал|авиационн\w* безопасност|обслуживан\w* пассажир/i.test(r.label)&&!/пропуск|персонал|автотранспорт|машин|человеко/i.test(r.label)&&r.role!=='INCLUDED_COMPONENT')}
+const Engine=BlueSkyTariff;
+const serviceNames={LANDING:'Взлёт-посадка',SECURITY:'Авиационная / транспортная безопасность',TERMINAL:'Аэровокзал',PASSENGER_HANDLING:'Обслуживание пассажиров',PARKING:'Стоянка'};
+const routeNames={DOMESTIC_MOSCOW:'Санкт-Петербург — Москва (в обе стороны)',DOMESTIC_EXCEPT_MOSCOW:'Остальные внутренние',INTERNATIONAL:'Международные',DOMESTIC:'Внутренние',UNKNOWN:'Не определён'};
+const consumerNames={RUSSIAN_OPERATOR:'Российский эксплуатант',FOREIGN_OPERATOR:'Иностранный эксплуатант',NON_OPERATOR:'Не для эксплуатанта',UNKNOWN:'Не определён'};
+const reasons={AIRPORT_REQUIRED:'Выберите аэропорт',DATE_REQUIRED:'Укажите дату рейса',ROUTE_REQUIRED:'Выберите направление',CONSUMER_REQUIRED:'Выберите категорию эксплуатанта',SERVICES_REQUIRED:'Выберите услуги',CATALOG_REQUIRED:'Нужно переиндексировать каталог',SOURCE_NOT_VERIFIED:'SHA-256 не подтверждён',EVIDENCE_UNAVAILABLE:'Нет сохранённого подтверждения источника',ARCHIVE_ONLY:'Только архивный анализ',OCR_REVIEW:'Нужна сверка OCR',NON_OPERATOR:'Неоператорская услуга',CONSUMER_MISMATCH:'Другая категория',ROUTE_MISMATCH:'Другое направление',TERMINAL_MISMATCH:'Другой терминал',TERMINAL_REQUIRED:'Выберите терминал',SCOPE_OR_DATE_CONFLICT:'Противоречие области действия или дат',INCLUDED_COMPONENT:'Уже входит в сбор',FORMULA_OR_INVALID_RATE:'Нечисловая ставка или формула',UNIT_UNSUPPORTED:'База начисления не поддерживается',CURRENCY_OR_VAT_UNKNOWN:'Валюта или НДС не определены',START_UNKNOWN:'Дата начала неизвестна',FUTURE_RATE:'Ставка ещё не действует',FUTURE_EDITION:'Будущая редакция',EARLIER_EDITION:'Более ранняя редакция этой серии',EDITION_CONFLICT:'Конфликт редакций',EDITION_METADATA_CONFLICT:'Конфликт метаданных редакции',EXPIRED_RATE:'Истекла дата действия ставки',EXPIRED_EDITION:'Истекла дата действия редакции',CONSUMER_UNCONFIRMED:'Категория требует проверки',ROUTE_UNCONFIRMED:'Направление требует проверки',END_UNKNOWN:'Дата окончания не указана',SERIES_UNCONFIRMED:'Связь редакций требует проверки',CHECK_ORIGINAL_TERMS:'Сверить условия оригинала',TEST_CONFIRMATION_REQUIRED:'Подтвердите тестовый режим',DUPLICATE_SELECTION:'Повтор записи',DUPLICATE_SERVICE:'Два варианта одной услуги',SELECTION_NOT_APPLICABLE:'Выбранная строка не подходит',TARIFF_NOT_SELECTED:'Ставка не выбрана',QUANTITY_INVALID:'Не определена база начисления',PARKING_OVERLAP_REVIEW:'Стоянка может входить в посадочный сбор — нужен отдельный контроль'};
+const explain=x=>reasons[x]||x;
+let flight={route:'',consumer:'',terminal:'',mass:'',pax:'',hours:'',services:['LANDING']}, currentPlan=null;
+function query(){return {...flight,airport:$('airport').value,date:$('date').value,demo}}
+function options(dict,selected){return '<option value="">Выберите</option>'+Object.entries(dict).map(([k,v])=>!['UNKNOWN','NON_OPERATOR','DOMESTIC'].includes(k)?`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`:'').join('')}
+function flightView(){
+  return `<section><h2>Расчёт рейса · TEST_VERIFIED</h2><p class="warn">Выбор по дате и области действия. Эксплуатационный расчёт и публикация заблокированы; НДС не начисляется.</p>
+  ${!demo&&!rows.some(r=>r.catalog_id)?'<p class="warn">Загрузите catalog.csv или нажмите «Переиндексация». CSV предыдущей версии используется для просмотра.</p>':''}
+  <div class="flight-grid">
+    <label>Категория<select id="fConsumer">${options(consumerNames,flight.consumer)}</select></label>
+    <label>Направление<select id="fRoute">${options(routeNames,flight.route)}</select></label>
+    <label>Терминал (если указан в тарифе)<input id="fTerminal" value="${esc(flight.terminal)}" maxlength="4" placeholder="Например, B"></label>
+    <label>МВМ, т<input id="fMass" type="number" step="any" min="0.001" value="${esc(flight.mass)}"></label>
+    <label>Оплачиваемые пассажиры по ставке<input id="fPax" type="number" min="0" step="1" value="${esc(flight.pax)}"></label>
+    <label>Часы, подлежащие оплате<input id="fHours" type="number" min="0" step="any" value="${esc(flight.hours)}"></label>
+  </div>
+  <div class="service-list">${Engine.SERVICES.map(s=>`<label class="service-pill"><input type="checkbox" data-service="${s}" ${flight.services.includes(s)?'checked':''}> ${esc(serviceNames[s])}</label>`).join('')}</div>
+  <button id="findRates">Подобрать ставки</button><div id="ratePlan"></div></section>`
+}
+function sourceLink(r){try{let u=new URL(r.url);if(['http:','https:'].includes(u.protocol))return `<a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Оригинал · стр. ${esc(r.page||'—')}</a>`}catch{}return '<small>Синтетический пример / оригинал не подключён</small>'}
+function renderPlan(){
+  currentPlan=Engine.plan(rows,query());
+  if(currentPlan.errors.length){$('ratePlan').innerHTML=`<p class="warn">${currentPlan.errors.map(explain).map(esc).join(' · ')}</p>`;return}
+  let groups=currentPlan.groups.map(g=>{
+    const candidates=g.candidates.map(c=>{let r=c.row;return `<div class="rate-choice"><label><input type="radio" name="choice-${esc(g.service)}" data-catalog="${esc(r.catalog_id)}" ${g.suggested===r.catalog_id?'checked':''}><b>${esc(r.rate)} ${esc(r.currency)}</b> / ${esc(r.unit)} · ${esc(r.vat)}<br>${esc(r.label)}</label>
+      <small>${esc(r.document_number_hint||'—')} · с ${esc(r.effective_from)} · по ${esc(r.effective_to||'UNKNOWN')} · ${esc(routeNames[r.route_scope]||r.route_scope)} · ${esc(consumerNames[r.consumer_scope]||r.consumer_scope)}</small>
+      <details><summary>Условия, происхождение</summary><p>${esc(r.context||'—')}</p><p>${esc(r.conditions||'')}${r.row_note?' · '+esc(r.row_note):''}</p><p class="warn">${c.review.map(explain).map(esc).join(' · ')}</p>${sourceLink(r)}</details></div>`}).join('');
+    const counts=new Map();for(const x of g.rejected)for(const reason of x.reasons)counts.set(reason,(counts.get(reason)||0)+1);
+    return `<div class="plan-group"><h3>${esc(serviceNames[g.service])}</h3><small class="${g.state==='BLOCKED'?'warn':''}">${g.state==='BLOCKED'?'Нет допустимой тестовой ставки':g.state==='CHOICE_REQUIRED'?'Несколько вариантов — выберите применимый':'Предложена одна ставка — проверьте условия'}</small>
+      ${candidates}${g.rejected.length?`<details><summary>Исключено: ${g.rejected.length}</summary><p>${[...counts].map(([k,v])=>esc(explain(k))+': '+v).join(' · ')}</p><div class="scroll" style="max-height:180px">${g.rejected.map(c=>`<p><small>${esc(c.row.document_number_hint||'—')} · ${esc(c.row.effective_from)} · ${esc(c.row.label)} · ${esc(c.row.rate_raw||c.row.rate)} — ${c.reasons.map(explain).map(esc).join('; ')}</small></p>`).join('')}</div></details>`:''}</div>`
+  }).join('');
+  $('ratePlan').innerHTML=groups+`<label class="confirm"><input type="checkbox" id="confirmTest"> Подтверждаю применимость выбранных вариантов и базы начисления для теста, включая неизвестную дату окончания, льготы и условия оригинала.</label><button id="compute">Рассчитать выбранные услуги</button><div id="result"></div>`;
+  $('compute').onclick=()=>{
+    const chosen=[...document.querySelectorAll('[data-catalog]:checked')].map(e=>e.dataset.catalog);
+    const result=Engine.quote(rows,query(),chosen,$('confirmTest').checked);
+    const html=result.lines.map(r=>`<tr><td>${esc(serviceNames[r.service])}<small>${esc(r.document_number||'—')} · ${esc(r.effective_from)}</small></td><td>${esc(r.rate)} × ${esc(r.quantity)}</td><td>${esc(r.amount)} ${esc(r.currency)} / ${esc(r.vat)}</td></tr>`).join('');
+    $('result').innerHTML=`<p class="${result.status==='TEST_VERIFIED'?'ok':'warn'}">${esc(result.status)} · НЕ ЭКСПЛУАТАЦИОННЫЙ РАСЧЁТ</p>${result.errors.map(e=>`<p class="warn">${esc(explain(e))}</p>`).join('')}${html?'<table><thead><tr><th>Услуга</th><th>Начисление</th><th>Сумма</th></tr></thead><tbody>'+html+'</tbody></table>':''}${result.blocked.map(b=>`<p class="warn">${esc(serviceNames[b.service])}: ${esc(explain(b.reason))}</p>`).join('')}${result.totals.map(t=>`<div class="rate"><small>${result.status==='PARTIAL'?'Неполная сумма':'Тестовая сумма'} · ${esc(t.key)}</small><br>${esc(t.amount)}</div>`).join('')}`;
+  }
+  $('ratePlan').querySelectorAll('input').forEach(e=>e.addEventListener('change',()=>{if($('result'))$('result').innerHTML=''}));
+}
+function attachFlight(){
+  if(!$('findRates'))return;
+  const invalidate=()=>{currentPlan=null;$('ratePlan').innerHTML=''};
+  for(const [id,key] of [['fConsumer','consumer'],['fRoute','route'],['fTerminal','terminal'],['fMass','mass'],['fPax','pax'],['fHours','hours']]){
+    $(id).oninput=e=>{flight[key]=key==='terminal'?e.target.value.trim().toUpperCase():e.target.value;invalidate()};
+  }
+  document.querySelectorAll('[data-service]').forEach(e=>e.onchange=()=>{flight.services=[...document.querySelectorAll('[data-service]:checked')].map(x=>x.dataset.service);invalidate()});
+  $('findRates').onclick=renderPlan;
+}
+function dynamics(rs){
+  let changes=Engine.compare(rs);
+  return metrics([['Сопоставимых переходов',changes.length],['Записей в выборке',rs.length]])+`<p><small>Только одинаковое назначение документа, маршрут, категория, позиция, условия, единица, валюта и НДС. Изменение ставок не подтверждает действительность редакций.</small></p><div class="scroll"><table><thead><tr><th>Услуга / область</th><th>Редакции</th><th>Было → стало</th><th>Разница</th></tr></thead><tbody>${changes.map(c=>`<tr><td>${esc(c.airport)} · ${esc(c.label)}<small>${esc(routeNames[c.route]||c.route)}</small></td><td>${esc(c.old_document)} → ${esc(c.new_document)}<small>${esc(c.from)} → ${esc(c.to)}</small></td><td>${esc(c.old)} → ${esc(c.next)} ${esc(c.currency)}<small>${esc(c.vat)}</small></td><td>${esc(c.delta)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function demoRows(){
+  const base={airport:'SVO',source_integrity:'DEMO',evidence_status:'DEMO',sha256:'demo',revision_series:'demo',series_basis:'EXPLICIT_CONTEXT',document_start:'2000-01-01',document_end:'2099-12-31',effective_from:'2000-01-01',effective_to:'2099-12-31',consumer_scope:'RUSSIAN_OPERATOR',document_consumer:'RUSSIAN_OPERATOR',route_scope:'DOMESTIC_EXCEPT_MOSCOW',document_route:'DOMESTIC_EXCEPT_MOSCOW',unit:'т МВМ',unit_code:'MTOW_TONNE',currency:'RUB',vat:'EXCLUDED',rate_kind:'NUMERIC',status:'DEMO',calculable:false,document_number_hint:'DEMO'};
+  return [{...base,label:'Взлёт-посадка',rate:'620',catalog_id:'demo-landing',variant_id:'demo-landing',service_code:'LANDING'},{...base,label:'Авиационная безопасность',rate:'315',catalog_id:'demo-security',variant_id:'demo-security',service_code:'SECURITY'}]
+}
 function metrics(items){return '<div class="metrics">'+items.map(([k,v])=>`<div><small>${esc(k)}</small><div class="rate">${esc(v)}</div></div>`).join('')+'</div>'}
 function sourceView(){return (report?.sources||[]).map(s=>`<section><h2>${esc(s.airport)} · ${esc(s.coverage)}</h2><p>${esc(s.scope)}</p>${(s.events||[]).map(e=>`<p>${esc(e.state||'')} · ${esc(e.url||'')} ${esc(e.error||'')}</p>`).join('')}</section>`).join('')||'Нет отчёта'}
 function archiveView(rs){let groups=new Map();for(let r of rs){let k=r.airport+' | '+(r.sha256||r.url||'UNKNOWN');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)}return (report?.archive?metrics([['Версии в журнале',report.archive.observations],['Оригиналы SHA-256 OK',report.archive.sha256_ok],['Ошибки целостности',report.archive.non_verified_observations]])+'<p><small>История всех редакций: archive_index.json; для выборки архивных ставок используйте OFFLINE --all-versions.</small></p>':'')+([...groups.values()].map(g=>`<details><summary>${esc(g[0].airport)} · ${esc(g[0].document_effective_hint||'UNKNOWN')} · ${g.length} записей</summary><p>${esc(g[0].url)}</p><p><small>Дата получения: ${esc(g[0].observed_at||'UNKNOWN')}</small></p>${table(g)}</details>`).join('')||'Нет документов')}
-function render(){let rs=tab===4?flightRows():visible();if(!rs.includes(selected))selected=rs[0]||null;$('nav').innerHTML=tabs.map((t,i)=>`<button data-tab="${i}" class="${tab===i?'active':''}">${t}</button>`).join('');let html='';if(tab===1)html=`<div class="columns"><section><h2>Тарифные записи · ${rs.length}</h2>${table(rs)}</section>${card(selected)}</div>`;else if(tab===0)html=`<section><h2>Обзор сбора</h2>${metrics([['Записи',rows.length],['Аэропорты',new Set(rows.map(r=>r.airport)).size],['Сбор',report?.run_status||'—']])}<p>Последний отчёт: ${esc(report?.created_at||'—')} · ${esc(report?.mode||'—')}</p><p>Расчёт: TEST_VERIFIED · публикация: BLOCKED</p></section>`;else if(tab===5)html=`<section><h2>Источники</h2>${sourceView()}</section>`;else if(tab===6)html=`<section><h2>Контроль данных</h2>${metrics([['REVIEW',rows.filter(r=>r.status==='REVIEW').length],['Дата неизвестна',rows.filter(r=>!r.effective_date||r.effective_date==='UNKNOWN').length],['Нечисловые',rows.filter(r=>r.rate_kind!=='NUMERIC').length]])}<details><summary>Технический отчёт JSON</summary><pre>${esc(JSON.stringify(report,null,2))}</pre></details></section>`;else if(tab===2)html=`<section><h2>Архив документов текущей выборки</h2><p>Историческая база пока не подключена.</p>${archiveView(rs)}</section>`;else if(tab===3)html=`<section><h2>Аналитика покрытия</h2>${metrics([...new Set(rs.map(r=>r.airport))].map(a=>[a,rs.filter(r=>r.airport===a).length]))}<p>Количество записей по аэропортам. Динамика ставок требует сопоставимых редакций и подтверждённых дат.</p></section>`;else if(tab===4)html=`<section><h2>Расчёт рейса · TEST_VERIFIED</h2><p class="warn">Выберите применимые строки одного аэропорта и редакции вручную. Поиск услуг не ограничивает этот раздел. Результат не эксплуатационный. OCR и прейскуранты для физических лиц исключены. НДС не добавляется.</p><p>Кандидатов на расчёт: ${rs.length}</p><label>МВМ, т <input id="mass" type="number" min="0"></label> <label>Пассажиры <input id="pax" type="number" min="0"></label> <label>Стоянка, ч <input id="hours" type="number" min="0"></label><div class="scroll">${rs.map(r=>`<p><label><input type="checkbox" data-calc="${rows.indexOf(r)}"> ${esc(r.airport)} · ${esc(r.label)} · ${esc(r.rate)} ${esc(r.currency)} / ${esc(r.unit)} · ${esc(r.effective_date)} · ${esc(r.vat)}</label></p>`).join('')}</div><button id="compute">Рассчитать выбранное</button><div id="result"></div></section>`;else html='<section><h2>Настройки</h2><p>BlueSky Signature · локальный режим</p></section>';$('view').innerHTML=html;$('foot').textContent=demo?'DEMO · условные данные':'TEST_VERIFIED · тестовый расчёт разрешён · публикация BLOCKED';document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=+b.dataset.tab;render()});document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{selected=rows[+b.dataset.i];tab=1;render()});if($('compute'))$('compute').onclick=()=>{let totals={},lines=[],blocked=0,chosen=[...document.querySelectorAll('[data-calc]:checked')].map(e=>rows[+e.dataset.calc]);if(!chosen.length||new Set(chosen.map(r=>r.airport)).size!==1){$('result').textContent='Выберите строки одного аэропорта';return}for(let r of chosen){let k=r.unit_code_hint,field={MTOW_TONNE:'mass',PASSENGER:'pax',HOUR:'hours'}[k],raw=field?$(field).value:k==='AIRCRAFT'?'1':'',q=Number(raw),v=Number(r.rate);if(String(r.archive_only).toLowerCase()==='true'||r.extraction_method==='OCR_GRID'||r.document_scope_hint==='NON_OPERATOR'||r.rate_kind!=='NUMERIC'||!String(r.rate).trim()||!raw.trim()||!Number.isFinite(q*v)||q<0||v<0||!r.currency||r.currency==='UNKNOWN'||!['INCLUDED','EXCLUDED'].includes(r.vat)||r.role==='INCLUDED_COMPONENT'){blocked++;lines.push(`<p class="warn">${esc(r.label)} — BLOCKED: ставка, единица, НДС или база не определены</p>`);continue}let key=r.currency+' / '+r.vat;totals[key]=(totals[key]||0)+q*v;lines.push(`<p>${esc(r.label)}: ${num(v)} × ${num(q)} = ${num(q*v)} ${esc(key)} · ${esc(r.url||'')} · стр. ${esc(r.page||'—')}</p>`)}$('result').innerHTML=lines.join('')+Object.entries(totals).map(([k,v])=>`<p class="rate">${num(v)} ${esc(k)}</p>`).join('')+`<p class="warn">${blocked?'PARTIAL: '+blocked+' заблокировано':'TEST_VERIFIED: только выбранные строки'}</p>`}}
+function render(){let rs=visible();if(!rs.includes(selected))selected=rs[0]||null;$('nav').innerHTML=tabs.map((t,i)=>`<button data-tab="${i}" class="${tab===i?'active':''}">${t}</button>`).join('');let html='';if(tab===1)html=`<div class="columns"><section><h2>Тарифные записи · ${rs.length}</h2>${table(rs)}</section>${card(selected)}</div>`;else if(tab===0)html=`<section><h2>Обзор сбора</h2>${metrics([['Записи',rows.length],['Аэропорты',new Set(rows.map(r=>r.airport)).size],['Сбор',report?.run_status||'—']])}<p>Последний отчёт: ${esc(report?.created_at||'—')} · ${esc(report?.mode||'—')}</p><p>Расчёт: TEST_VERIFIED · публикация: BLOCKED</p></section>`;else if(tab===5)html=`<section><h2>Источники</h2>${sourceView()}</section>`;else if(tab===6)html=`<section><h2>Контроль данных</h2>${metrics([['REVIEW',rows.filter(r=>r.status==='REVIEW').length],['Дата неизвестна',rows.filter(r=>!r.effective_date||r.effective_date==='UNKNOWN').length],['Нечисловые',rows.filter(r=>r.rate_kind!=='NUMERIC').length]])}<details><summary>Технический отчёт JSON</summary><pre>${esc(JSON.stringify(report,null,2))}</pre></details></section>`;else if(tab===2)html=`<section><h2>Архив документов текущей выборки</h2><p>Исторические редакции доступны из catalog.csv после переиндексации архивной выгрузки.</p>${archiveView(rs)}</section>`;else if(tab===3)html=`<section><h2>Динамика сопоставимых ставок</h2>${dynamics(rs)}</section>`;else if(tab===4)html=flightView();else html='<section><h2>Настройки</h2><p>BlueSky Signature · локальный режим</p></section>';$('view').innerHTML=html;$('foot').textContent=demo?'DEMO · условные данные':'TEST_VERIFIED · только подтверждённый тест · публикация BLOCKED';document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=+b.dataset.tab;render()});document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{selected=rows[+b.dataset.i];tab=1;render()});attachFlight()}
 
-$('load').onclick=()=>$('file').click();$('reportBtn').onclick=()=>$('reportFile').click();$('file').onchange=async e=>{try{setRows(csv(await e.target.files[0].text()),false)}catch(x){alert(x.message)}};$('reportFile').onchange=async e=>{try{report=JSON.parse(await e.target.files[0].text());tab=5;render()}catch(x){alert(x.message)}};$('airport').onchange=render;$('search').oninput=render;$('date').onchange=render;$('demo').onclick=()=>{report=null;setRows(['Взлёт-посадка','Авиационная безопасность','Стоянка ВС','Аэровокзальный сбор','Обслуживание пассажиров'].map((label,i)=>({airport:'SVO',label,rate:[620,315,42,280,95][i],currency:'RUB',unit:i<2?'т МВМ':'условная единица',status:'DEMO',calculable:false})),true)};setRows([],false);
 
-const controls=document.createElement('div');controls.className='tools';controls.innerHTML='<button id="online">Сбор ONLINE</button><button id="offline">Повтор OFFLINE</button><button id="refresh">Получить результаты</button><span id="job"></span>';document.querySelector('article').prepend(controls);
+$('load').onclick=()=>$('file').click();$('reportBtn').onclick=()=>$('reportFile').click();$('file').onchange=async e=>{try{setRows(csv(await e.target.files[0].text()),false)}catch(x){alert(x.message)}};$('reportFile').onchange=async e=>{try{report=JSON.parse(await e.target.files[0].text());tab=5;render()}catch(x){alert(x.message)}};$('airport').onchange=render;$('search').oninput=render;$('date').onchange=render;$('demo').onclick=()=>{report=null;flight={route:'DOMESTIC_EXCEPT_MOSCOW',consumer:'RUSSIAN_OPERATOR',terminal:'',mass:'78',pax:'',hours:'',services:['LANDING','SECURITY']};tab=4;setRows(demoRows(),true);$('airport').value='SVO';render()};setRows([],false);
+
+const controls=document.createElement('div');controls.className='tools';controls.innerHTML='<button id="online">Сбор ONLINE</button><button id="offline">Повтор OFFLINE</button><button id="reindex">Переиндексация</button><button id="refresh">Получить результаты</button><span id="job"></span>';document.querySelector('article').prepend(controls);
 async function refresh(){const r=await fetch('/api/results');if(!r.ok)throw Error('Нет доступных результатов');const d=await r.json();report=d.report;setRows(csv(d.csv),false)}
-async function status(){try{const r=await fetch('/api/status');const s=await r.json();$('online').disabled=$('offline').disabled=s.running;$('job').textContent=s.running?'Выполняется сбор…':s.error|| (s.exit_code===null?'Готов': (s.exit_code===3?'PARTIAL · сбор завершён частично':s.exit_code===0?'Сбор завершён':'Ошибка / код '+s.exit_code));return s}catch(e){$('job').textContent='Запустите START_UI_WINDOWS.bat';return null}}
+async function status(){try{const r=await fetch('/api/status');const s=await r.json();$('online').disabled=$('offline').disabled=$('reindex').disabled=s.running;$('job').textContent=s.running?'Выполняется сбор…':s.error|| (s.exit_code===null?'Готов': (s.exit_code===3?'PARTIAL · сбор завершён частично':s.exit_code===0?'Сбор завершён':'Ошибка / код '+s.exit_code));return s}catch(e){$('job').textContent='Запустите START_UI_WINDOWS.bat';return null}}
 async function start(mode){try{const r=await fetch('/api/run/'+mode,{method:'POST',headers:{'X-Local-Token':'__LOCAL_TOKEN__'}});if(!r.ok)throw Error('Запуск отклонён');let s;do{await new Promise(r=>setTimeout(r,1000));s=await status()}while(s&&s.running);if(s&&[0,3].includes(s.exit_code))await refresh()}catch(e){$('job').textContent=e.message}}
-$('online').onclick=()=>start('online');$('offline').onclick=()=>start('offline');$('refresh').onclick=()=>refresh().catch(e=>$('job').textContent=e.message);if(location.protocol==='http:'){status();refresh().catch(()=>{})}else $('job').textContent='Запустите START_UI_WINDOWS.bat';
+$('online').onclick=()=>start('online');$('offline').onclick=()=>start('offline');$('reindex').onclick=()=>start('reindex');$('refresh').onclick=()=>refresh().catch(e=>$('job').textContent=e.message);if(location.protocol==='http:'){status();refresh().catch(()=>{})}else $('job').textContent='Запустите START_UI_WINDOWS.bat';
 </script></html>

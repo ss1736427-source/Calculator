@@ -1,5 +1,13 @@
 test_versions_and_integrity (test_archive.ArchiveTests.test_versions_and_integrity) ... ok
 test_examples (test_calculation.CalculationContract.test_examples) ... ok
+test_date_intersection_and_no_fake_end (test_catalog.CatalogTests.test_date_intersection_and_no_fake_end) ... ok
+test_doc_number_not_cancelled (test_catalog.CatalogTests.test_doc_number_not_cancelled) ... ok
+test_exact_comparison_different_notes (test_catalog.CatalogTests.test_exact_comparison_different_notes) ... ok
+test_explicit_route_and_scope (test_catalog.CatalogTests.test_explicit_route_and_scope) ... ok
+test_non_charge_is_unknown (test_catalog.CatalogTests.test_non_charge_is_unknown) ... ok
+test_reindex_preserves_raw_and_mark_history (test_catalog.CatalogTests.test_reindex_preserves_raw_and_mark_history) ... ok
+test_route_series_distinct (test_catalog.CatalogTests.test_route_series_distinct) ... ok
+test_vvo_issuer_separation (test_catalog.CatalogTests.test_vvo_issuer_separation) ... ok
 test_bad_header (test_collector.Tests.test_bad_header) ... ok
 test_decimals (test_collector.Tests.test_decimals) ... ok
 test_dme_currency_date_and_conditions (test_collector.Tests.test_dme_currency_date_and_conditions) ... ok
@@ -41,6 +49,6 @@ test_non_operator_scope_and_vat (test_scan_table.ScanTableTests.test_non_operato
 test_reject_narrow_grid (test_scan_table.ScanTableTests.test_reject_narrow_grid) ... ok
 
 ----------------------------------------------------------------------
-Ran 41 tests in 1.117s
+Ran 49 tests in 0.494s
 
 OK

@@ -8,7 +8,10 @@ def run(mode):
     try:
         with (ROOT/'collector-ui.log').open('wb') as log:
             code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
-            if code==0: code=subprocess.run([sys.executable,str(ROOT/'data_collector.py')]+(['--offline'] if mode=='offline' else []),cwd=ROOT,stdout=log,stderr=log).returncode
+            if code==0:
+                script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
+                args=['--offline'] if mode=='offline' else []
+                code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
         with lock: state.update(exit_code=code)
     except Exception as e:
         with lock: state.update(error=str(e))
@@ -29,12 +32,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/api/results':
             with lock:
                 if state['running']: return self.send({'error':'running'},status=409)
-                try: return self.send({'csv':(ROOT/'output/candidates.csv').read_text(encoding='utf-8-sig'),'report':json.loads((ROOT/'output/report.json').read_text(encoding='utf-8-sig'))})
+                try:
+                    folder=ROOT/'output'; catalog=folder/'catalog.csv'; current=folder/'candidates.csv'
+                    report_file=folder/'report.json'; rpt=json.loads(report_file.read_text(encoding='utf-8-sig')) if report_file.is_file() else {}
+                    latest_inputs=[p.stat().st_mtime_ns for p in (current,folder/'archive_candidates.csv') if p.is_file()]
+                    fresh=catalog.is_file() and all(catalog.stat().st_mtime_ns>=t for t in latest_inputs)
+                    if fresh and (folder/'catalog_report.json').is_file():rpt['catalog']=json.loads((folder/'catalog_report.json').read_text(encoding='utf-8'))
+                    return self.send({'csv':(catalog if fresh else current).read_text(encoding='utf-8-sig'),'report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
         self.send({},status=404)
     def do_POST(self):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)
-        if self.path not in ('/api/run/online','/api/run/offline'): return self.send({},status=404)
+        if self.path not in ('/api/run/online','/api/run/offline','/api/run/reindex'): return self.send({},status=404)
         with lock:
             if state['running']: return self.send({'error':'running'},status=409)
             state.update(running=True,exit_code=None,error=None)
