@@ -163,7 +163,7 @@ def raster_page(page, tessdata, keep_image=False):
     clean, xs, ys, hr, vr = grid(img)
     words = read_words(clean, tessdata)
     raster = (words, xs, ys, hr, vr, angle, p.width, p.height)
-    return (*raster, clean) if keep_image else raster
+    return (*raster, clean, img) if keep_image else raster
 
 
 def reconstruct(words, xs, ys, hr, angle, width, height, rect):
@@ -352,10 +352,120 @@ def reread_vvo_airport_table(image, rows, cells, xs, first, tessdata):
     return corrected, parsed, uncertain
 
 
+def bounded_row_columns(cell,xs,vr,columns):
+    """Check that the column dividers physically cross this data row."""
+    y0,y1=cell["y0"]+8,cell["y1"]-8
+    edges={xs[j] for col in columns for j in (col,col+1)}
+    return y1>y0 and all((band:=vr[y0:y1,max(0,x-8):x+9]).size
+                         and band.any(axis=1).mean()>=.5 for x in edges)
+
+
+def recover_scan_numbers(out, rejected, rows, cells, xs, vr, hdr, contexts, meta,
+                         page_no, table_bbox, images, tessdata, backend, section_ids=()):
+    """Second pass only on missed IDs and unparsed prices, not on good rows.
+
+    Primary candidates, row numbering, section hierarchy and proof IDs stay
+    unchanged. Original words/cells remain in the page evidence.
+    """
+    from decimal import Decimal
+    from scan_digits import isolated_numeric_agreement
+    from tariff_parser import row_candidates, decimal, item_id
+    if hdr['n']!=1:
+        return []
+    clean,original=images
+    by_row={r['row']:r for r in out}
+    existing={r['item'] for r in out}|set(section_ids)
+    attempts=[]
+    def numeric(index,col,kind):
+        cell=cells[index]
+        return isolated_numeric_agreement(clean,original,
+            (xs[col],cell['y0'],xs[col+1],cell['y1']),kind,tessdata)
+    def unsafe_price(raw):
+        # Do not reinterpret a visible formula, negative sign, percent, or
+        # substantial text as a standalone amount.
+        return bool(re.search(r'[%+*/=]|(?:^|\s)[-−]\s*\d|[а-яa-zё]{3,}',raw,re.I))
+    def price_attempt(index,raw):
+        result=numeric(index,hdr['v'],'AMOUNT')
+        prior=decimal(raw)
+        if result['value'] and prior is not None and Decimal(result['value'])!=Decimal(prior):
+            result.update(value='',status='PRIMARY_PRICE_CONFLICT')
+        return result
+    def mark(rec,amount):
+        # Agreement means only a stronger candidate for human review.
+        rec.update(rate='',rate_raw=amount,rate_kind='OCR_UNCERTAIN',
+                   ocr_review='ISOLATED_NUMERIC_AGREEMENT_REVIEW',
+                   ocr_rate_confidence=None,extraction_method='OCR_GRID',
+                   status='REVIEW',calculable=False,ocr_backend=backend)
+    recovered=set()
+    # Resolve independently proven missed item numbers with numeric price.
+    for failure in rejected:
+        if failure['reason']!='OCR_ITEM_UNREADABLE_OR_MERGED':
+            continue
+        i=failure['row']-1
+        r=rows[i]
+        raw=r[hdr['v']]
+        if (i not in contexts or i+1 in by_row or item_id(r,hdr)
+                or not r[hdr['n']] or not r[hdr['u']]
+                or not any(c.isdigit() for c in raw) or unsafe_price(raw)
+                or not bounded_row_columns(cells[i],xs,vr,(0,hdr['u'],hdr['v']))):
+            continue
+        audit={'row':i+1,'original_item':r[0],'original_rate':raw,
+               'item_bbox':cells[i]['cells'][0]['bbox'],
+               'rate_bbox':cells[i]['cells'][hdr['v']]['bbox'],
+               'item_read':numeric(i,0,'ITEM'),'outcome':'UNRESOLVED'}
+        attempts.append(audit)
+        code=audit['item_read']['value']
+        if not code:
+            continue
+        if code in existing:
+            audit['outcome']='DUPLICATE_ITEM'
+            continue
+        audit['price_read']=price_attempt(i,raw)
+        amount=audit['price_read']['value']
+        if not amount:
+            continue
+        corrected=r.copy()
+        corrected[0],corrected[hdr['v']]=code,amount
+        rr=row_candidates([corrected],hdr,dict(contexts[i]),meta,page_no,table_bbox,i)
+        if not rr:
+            continue
+        rec=rr[0]
+        mark(rec,amount)
+        rec.update(row_bbox=cells[i]['bbox'],rate_bbox=cells[i]['cells'][hdr['v']]['bbox'])
+        if 'merged_note_bbox' in cells[i]:
+            rec['note_bbox']=cells[i]['merged_note_bbox']
+        out.append(rec)
+        existing.add(code)
+        recovered.add(i+1)
+        audit['outcome']='ITEM_AND_PRICE_RECOVERED'
+    # Existing rows: improve only a missing or unparseable price, never a
+    # numeric value (including the five user-reviewed test rates).
+    for i,rec in sorted(by_row.items()):
+        if rec['rate_kind'] not in ('MISSING','FORMULA_OR_TEXT'):
+            continue
+        raw=rows[i-1][hdr['v']]
+        if unsafe_price(raw) or (raw and not any(c.isdigit() for c in raw)):
+            continue
+        if not bounded_row_columns(cells[i-1],xs,vr,(hdr['u'],hdr['v'])):
+            continue
+        audit={'row':i,'original_item':rec['item'],'original_rate':raw,
+               'rate_bbox':cells[i-1]['cells'][hdr['v']]['bbox'],
+               'price_read':price_attempt(i-1,raw),'outcome':'UNRESOLVED'}
+        attempts.append(audit)
+        amount=audit['price_read']['value']
+        if amount:
+            mark(rec,amount)
+            audit['outcome']='PRICE_RECOVERED'
+    if recovered:
+        rejected[:]=[r for r in rejected if r['row'] not in recovered]
+        out.sort(key=lambda r:r['row'])
+    return attempts
+
+
 def extract_scan(page, meta, page_no, tessdata, active=None):
     """OCR one scanned PDF page; never authorizes or silently repairs a rate."""
     from tariff_parser import row_candidates, item_id
-    separate=meta.get('airport')=='VVO' and page_no==1
+    separate=meta.get('airport')=='VVO'
     words,xs,ys,hr,vr,angle,w,h,*image=raster_page(page,tessdata,keep_image=True) if separate else raster_page(page,tessdata)
     rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
     entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
@@ -375,7 +485,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     isolated=False
     isolated_rejected=[]
     page_text=entry['text'].casefold()
-    if image and off>=0 and len(xs)==7 and 'международный аэропорт владивосток' in page_text and 'для российских эксплуатантов' in page_text:
+    if image and page_no==1 and off>=0 and len(xs)==7 and 'международный аэропорт владивосток' in page_text and 'для российских эксплуатантов' in page_text:
         reread=reread_vvo_airport_table(image[0],rows,cells,xs,off,tessdata)
         if reread is not None:
             rows,hdr,isolated_rejected=reread
@@ -396,6 +506,8 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     out=[]
     rejected=isolated_rejected
     section_ids=set()
+    recovery_contexts={}
+    table_bbox=pdf_box([xs[0],ys[0],xs[-1],ys[-1]],angle,w,h,page.rect)
     for i,r in enumerate(rows[off+1:],off+1):
         if recovered and hdr['width']==5 and i==off+1:
             # The five ordinal cells were part of the header proof, not data.
@@ -409,8 +521,10 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
             # Shaded section headings and column numbers are not rates.
             if unit and raw and any(c.isdigit() for c in raw):
                 rejected.append({"row":i+1,"reason":"OCR_ITEM_UNREADABLE_OR_MERGED","cells":r})
+                if not code:
+                    recovery_contexts[i]=dict(trail)
             continue
-        rr=row_candidates([r],hdr,trail,meta,page_no,pdf_box([xs[0],ys[0],xs[-1],ys[-1]],angle,w,h,page.rect),i)
+        rr=row_candidates([r],hdr,trail,meta,page_no,table_bbox,i)
         if recovered and rr:
             # Empty OCR price cells and merged section headings are evidence,
             # not additional recovered tariff amounts. A vertical boundary on
@@ -418,10 +532,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
             if not raw:
                 rejected.append({"row":i+1,"reason":"OCR_RECOVERED_RATE_CELL_EMPTY","cells":r})
                 continue
-            y0,y1=cells[i]["y0"]+8,cells[i]["y1"]-8
-            edges={xs[j] for col in (hdr["u"],hdr["v"]) for j in (col,col+1)}
-            if y1<=y0 or any(not (band:=vr[y0:y1,max(0,x-8):x+9]).size
-                             or band.any(axis=1).mean()<.5 for x in edges):
+            if not bounded_row_columns(cells[i],xs,vr,(hdr['u'],hdr['v'])):
                 rejected.append({"row":i+1,"reason":"OCR_RECOVERED_MERGED_DATA_CELLS","cells":r})
                 continue
         for rec in rr:
@@ -436,8 +547,18 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
                 rec["rate_kind"]="OCR_UNCERTAIN"
                 rec["ocr_review"]="CONFIDENCE_UNAVAILABLE" if isolated or rate_cell["min_confidence"] is None else "LOW_RATE_CONFIDENCE"
             out.append(rec)
+    attempts=[]
+    if separate and len(image)==2 and not isolated:
+        attempts=recover_scan_numbers(out,rejected,rows,cells,xs,vr,hdr,recovery_contexts,
+                                     meta,page_no,table_bbox,image,tessdata,entry['ocr_backend'],section_ids)
+        if attempts:
+            entry['numeric_recovery']=attempts
     entry["rejected_rows"]=rejected
     issues=[{"page":page_no,"issue":"OCR_GRID_REVIEW_REQUIRED","candidates":len(out),"rejected_rows":len(rejected)}]
+    if attempts:
+        issues[0].update(numeric_attempts=len(attempts),
+                         recovered_items=sum(a['outcome']=='ITEM_AND_PRICE_RECOVERED' for a in attempts),
+                         recovered_amounts=sum(a['outcome']=='PRICE_RECOVERED' for a in attempts))
     if not out:
         issues.append({"page":page_no,"issue":"OCR_NO_TARIFF_ROWS"})
     return out,issues,entry,(sig,trail,relative,page_no)
