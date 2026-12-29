@@ -6,6 +6,7 @@ import csv
 import io
 import math
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -232,6 +233,73 @@ def scanned_header(row):
     return header(normalized)
 
 
+def vvo_header(row, ordinal=None):
+    """Recognize the two documented VVO layouts from independent column cues.
+
+    This is structural recognition, not OCR correction. Unknown VAT/currency
+    stays unknown; the original header is retained in the page evidence.
+    """
+    from tariff_parser import currency
+
+    low = [r.casefold() for r in row]
+    if len(low) not in (5, 6):
+        return None
+    if not ('№' in low[0] or re.search(r'\b(?:no|ne)\b', low[0])):
+        return None
+    if 'наименование' not in low[1]:
+        return None
+    unit = 'измерен' in low[2] or 'единиц' in low[2] or '/unit' in low[2]
+    if not unit:
+        return None
+    if len(low) == 6:
+        # Bilingual foreign-operator form. Require independent price, date,
+        # notes and currency cues, not just six columns or a previous page.
+        rate, date, note = low[3:]
+        if not ('service' in low[1] and 'designation' in low[1]
+                and 'стоимость' in rate and currency(rate) == 'USD'
+                and ('действия' in date or re.search(r'ef[ft]ective\s+date', date))
+                and ('примечан' in note or 'remarks' in note)):
+            return None
+        vat = 'EXCLUDED' if re.search(r'без\s+ндс|[vу]at\s+not\s+included', rate) else 'UNKNOWN'
+        return dict(n=1,u=2,v=3,vat=vat,currency='USD',cur=None,date=4,
+                    note=5,conditions=None,width=6)
+    # Five-column non-operator price list. The independently observed column
+    # numbers must also agree (allow one unreadable OCR ordinal).
+    if ('наименование услуг' not in low[1] or ordinal is None or len(ordinal)!=5
+            or sum(v.strip()==str(i) for i,v in enumerate(ordinal,1))<4):
+        return None
+    date, rate = low[3:]
+    if not re.search(r'де[йи]стви',date) or not ('руб' in rate or 'ндс' in rate):
+        return None
+    vat = ('INCLUDED' if 'включая' in rate and 'ндс' in rate and 'без' not in rate
+           else 'UNKNOWN')
+    return dict(n=1,u=2,v=4,vat=vat,currency=currency(rate),cur=None,date=3,
+                note=None,conditions=None,width=5)
+
+
+def vvo_recover_header(rows, words, xs, ys):
+    """Find a VVO heading inside the grid, or in the band above its first rule.
+
+    Require each header's own semantic markers; never inherit a schema onto
+    a footer or unrelated appendix. Keep original row indices and bounds.
+    """
+    for i, row in enumerate(rows[:5]):
+        hdr = vvo_header(row, rows[i+1] if i+1<len(rows) else None)
+        if hdr:
+            return i, hdr, row, 'GRID_HEADER_CUES', None
+    if len(xs)!=7 or len(rows)<2 or not ys:
+        return None
+    # At 250 DPI the observed continuation heading is about 180 px high.
+    # Bounded by approximately one inch, not arbitrary title/body OCR.
+    for depth in (180, DPI):
+        top = max(0,ys[0]-depth)
+        row = [text_of(cell_words(words,a,top,b,ys[0])) for a,b in zip(xs,xs[1:])]
+        hdr = vvo_header(row)
+        if hdr:
+            return -1, hdr, row, 'ABOVE_FIRST_RULE', [xs[0],top,xs[-1],ys[0]]
+    return None
+
+
 def reread_vvo_airport_table(image, rows, cells, xs, first, tessdata):
     """Use separated numeric and text cells for the airport's six-column form."""
     from scan_digits import read_numeric_cell
@@ -296,13 +364,18 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
            "grid_columns":xs,"grid_rows":ys,"rows":cells}
     # Repeated headings are normal; require a recognized tariff header on each scan.
     found=next(((i,hdr) for i,r in enumerate(rows[:5]) if (hdr:=scanned_header(r))),None)
+    recovered = None
+    if found is None and meta.get('airport')=='VVO':
+        recovered = vvo_recover_header(rows, words, xs, ys)
+        if recovered:
+            found = recovered[:2]
     if found is None:
         return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
     off,hdr=found
     isolated=False
     isolated_rejected=[]
     page_text=entry['text'].casefold()
-    if image and len(xs)==7 and 'международный аэропорт владивосток' in page_text and 'для российских эксплуатантов' in page_text:
+    if image and off>=0 and len(xs)==7 and 'международный аэропорт владивосток' in page_text and 'для российских эксплуатантов' in page_text:
         reread=reread_vvo_airport_table(image[0],rows,cells,xs,off,tessdata)
         if reread is not None:
             rows,hdr,isolated_rejected=reread
@@ -314,12 +387,19 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     if active and active[0]==sig and active[3]==page_no-1 and len(active[2])==len(relative) and max(abs(a-b) for a,b in zip(active[2],relative))<.035:
         trail=active[1]
     attach_merged_notes(rows,cells,hdr["note"],words,xs,hr,angle,w,h,page.rect)
-    entry["recognized_header_row"]=off+1
-    entry["raw_header"]=rows[off]
+    entry["recognized_header_row"]=off+1 if off>=0 else None
+    entry["raw_header"]=recovered[2] if recovered else rows[off]
+    if recovered:
+        entry["header_origin"]=recovered[3]
+        if recovered[4]:
+            entry["header_bbox"]=pdf_box(recovered[4],angle,w,h,page.rect)
     out=[]
     rejected=isolated_rejected
     section_ids=set()
     for i,r in enumerate(rows[off+1:],off+1):
+        if recovered and hdr['width']==5 and i==off+1:
+            # The five ordinal cells were part of the header proof, not data.
+            continue
         code=item_id(r,hdr)
         unit=r[hdr['u']]
         raw=r[hdr['v']]
@@ -331,6 +411,19 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
                 rejected.append({"row":i+1,"reason":"OCR_ITEM_UNREADABLE_OR_MERGED","cells":r})
             continue
         rr=row_candidates([r],hdr,trail,meta,page_no,pdf_box([xs[0],ys[0],xs[-1],ys[-1]],angle,w,h,page.rect),i)
+        if recovered and rr:
+            # Empty OCR price cells and merged section headings are evidence,
+            # not additional recovered tariff amounts. A vertical boundary on
+            # both sides of each data column must be visible in the row.
+            if not raw:
+                rejected.append({"row":i+1,"reason":"OCR_RECOVERED_RATE_CELL_EMPTY","cells":r})
+                continue
+            y0,y1=cells[i]["y0"]+8,cells[i]["y1"]-8
+            edges={xs[j] for col in (hdr["u"],hdr["v"]) for j in (col,col+1)}
+            if y1<=y0 or any(not (band:=vr[y0:y1,max(0,x-8):x+9]).size
+                             or band.any(axis=1).mean()<.5 for x in edges):
+                rejected.append({"row":i+1,"reason":"OCR_RECOVERED_MERGED_DATA_CELLS","cells":r})
+                continue
         for rec in rr:
             rate_cell=cells[i]["cells"][hdr["v"]]
             rec.update(extraction_method="OCR_GRID",row_bbox=cells[i]["bbox"],
