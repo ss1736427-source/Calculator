@@ -1,0 +1,240 @@
+"""Coordinate-based extraction of ruled scanned tariff tables.
+
+Original documents are never altered. OCR candidates always require review.
+"""
+import csv
+import io
+import math
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import pymupdf
+
+DPI = 250
+PIXEL_LIMIT = 18_000_000
+
+
+def locate_tesseract():
+    paths = [shutil.which("tesseract"), str(Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Tesseract-OCR/tesseract.exe")]
+    return next((p for p in paths if p and Path(p).is_file()), None)
+
+
+def deskew(img):
+    """Estimate small rotation by horizontal line projection on a preview."""
+    preview = img.copy()
+    preview.thumbnail((1000, 1000))
+    def score(angle):
+        a = np.asarray(preview.rotate(angle, resample=Image.Resampling.BILINEAR, fillcolor=255))
+        # Robust to merged cells: a sharply aligned rule crosses much of the page.
+        p = (a < 195).mean(axis=1)
+        return float(np.sum(np.maximum(p - .30, 0) ** 2))
+    candidates = [i / 10 for i in range(-18, 19, 2)]
+    best = max(candidates, key=score)
+    best = max([best + i / 20 for i in range(-2, 3)], key=score)
+    if score(best) <= score(0) * 1.03:
+        best = 0.
+    return img.rotate(best, resample=Image.Resampling.BILINEAR, fillcolor=255), best
+
+
+def _runs(ink, width, fraction):
+    """Mask horizontal long, mostly continuous dark runs, allowing faint gaps."""
+    cs = np.cumsum(ink, axis=1, dtype=np.int32)
+    cs = np.pad(cs, ((0, 0), (1, 0)))
+    hits = cs[:, width:] - cs[:, :-width] >= width * fraction
+    starts = np.pad(hits, ((0, 0), (width // 2, width - 1 - width // 2)))
+    # Expand across the window, then ±1 pixel vertically.
+    for shift in (1, 2, 4, 8, 16, 32):
+        starts[:, shift:] |= starts[:, :-shift].copy()
+        starts[:, :-shift] |= starts[:, shift:].copy()
+    starts[1:, :] |= starts[:-1, :].copy()
+    starts[:-1, :] |= starts[1:, :].copy()
+    return starts
+
+
+def _positions(mask, threshold, max_group=8):
+    scores = mask.mean(axis=1)
+    ids = np.flatnonzero(scores >= threshold)
+    groups = np.split(ids, np.flatnonzero(np.diff(ids) > 3) + 1)
+    return [int(round(np.average(g, weights=scores[g]))) for g in groups if 0 < len(g) <= max_group]
+
+
+def grid(img):
+    a = np.asarray(img)
+    ink = a < 195
+    h = _runs(ink, 72, .82)
+    v = _runs(ink.T, 72, .82).T
+    # Vertical rules are allowed to be broken at merged group headings.
+    xs = _positions(v.T, .12, 35)
+    ys = _positions(h, .40)
+    # OCR on contrast-enhanced raster without long table rules.
+    cleaned = np.clip((a.astype(np.int16) - 100) * 1.65, 0, 255).astype(np.uint8)
+    cleaned[h | v] = 255
+    return Image.fromarray(cleaned), xs, ys, h, v
+
+
+def read_words(img, tessdata):
+    exe = locate_tesseract()
+    if not exe:
+        raise RuntimeError("Tesseract executable not found")
+    b = io.BytesIO()
+    img.save(b, format="PNG")
+    env = dict(os.environ, OMP_THREAD_LIMIT="1")
+    res = subprocess.run([exe, "stdin", "stdout", "--tessdata-dir", tessdata,
+                          "-l", "rus+eng", "--psm", "11", "--dpi", str(DPI), "-c", "tessedit_create_tsv=1"],
+                         input=b.getvalue(), stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, timeout=100, check=True, env=env)
+    words = []
+    for r in csv.DictReader(io.StringIO(res.stdout.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if r.get("level") != "5" or not (r.get("text") or "").strip() or None in r:
+            continue
+        x, y, w, h = (int(r[k]) for k in ("left", "top", "width", "height"))
+        words.append({"text": r["text"], "box": [x, y, x + w, y + h],
+                      "confidence": float(r["conf"])})
+    return words
+
+
+def text_of(words):
+    """Order within a cell, grouping words on the same baseline."""
+    lines = []
+    for w in sorted(words, key=lambda w: ((w["box"][1] + w["box"][3]) / 2, w["box"][0])):
+        x0, y0, x1, y1 = w["box"]
+        cy = (y0 + y1) / 2
+        if not lines or abs(cy - lines[-1][0]) > max(5, (y1-y0)*.55):
+            lines.append([cy, [w]])
+        else:
+            lines[-1][1].append(w)
+    return " ".join(" ".join(w["text"] for w in sorted(line, key=lambda w:w["box"][0])) for _, line in lines)
+
+
+def cell_words(words, x0, y0, x1, y1):
+    return [w for w in words if x0 <= (w["box"][0] + w["box"][2]) / 2 < x1
+            and y0 <= (w["box"][1] + w["box"][3]) / 2 < y1]
+
+
+def pdf_box(box, angle, width, height, rect):
+    """Map the deskewed raster rectangle back to an original PDF-point bounding box."""
+    a = math.radians(angle)
+    points = []
+    for x in (box[0], box[2]):
+        for y in (box[1], box[3]):
+            dx, dy = x-width/2, y-height/2
+            xx = math.cos(a)*dx - math.sin(a)*dy + width/2
+            yy = math.sin(a)*dx + math.cos(a)*dy + height/2
+            points.append((rect.x0+xx*rect.width/width,rect.y0+yy*rect.height/height))
+    return [round(max(rect.x0,min(x for x,y in points)),2),
+            round(max(rect.y0,min(y for x,y in points)),2),
+            round(min(rect.x1,max(x for x,y in points)),2),
+            round(min(rect.y1,max(y for x,y in points)),2)]
+
+
+def raster_page(page, tessdata):
+    if page.rect.width*page.rect.height*(DPI/72)**2 > PIXEL_LIMIT:
+        raise ValueError("Page exceeds OCR pixel limit")
+    p = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY, alpha=False)
+    img, angle = deskew(Image.frombytes("L", (p.width, p.height), p.samples))
+    clean, xs, ys, hr, vr = grid(img)
+    words = read_words(clean, tessdata)
+    return words, xs, ys, hr, vr, angle, p.width, p.height
+
+
+def reconstruct(words, xs, ys, hr, angle, width, height, rect):
+    """Return grid cells and per-row evidence; do not infer missing boundaries."""
+    if not (4 <= len(xs) <= 15 and len(ys) >= 3):
+        return [], []
+    if min(np.diff(xs)) < 22 or xs[-1] - xs[0] < width * .50:
+        return [], []
+    rows, cells = [], []
+    for y0, y1 in zip(ys, ys[1:]):
+        if y1-y0 < 12:
+            continue
+        row, ce = [], []
+        for x0, x1 in zip(xs, xs[1:]):
+            ws = cell_words(words, x0, y0, x1, y1)
+            row.append(text_of(ws))
+            ce.append({"text": row[-1], "bbox": pdf_box([x0,y0,x1,y1],angle,width,height,rect),
+                       "min_confidence": round(min((w["confidence"] for w in ws),default=-1),2)})
+        rows.append(row)
+        cells.append({"y0": y0, "y1": y1,
+                      "bbox": pdf_box([xs[0],y0,xs[-1],y1],angle,width,height,rect), "cells": ce})
+    return rows, cells
+
+
+def attach_merged_notes(rows, cells, note_col, words, xs, hr, angle, width, height, rect):
+    """Copy the note ONLY to rows sharing an explicitly bounded note cell."""
+    if note_col is None or not rows:
+        return
+    x0, x1 = xs[note_col:note_col+2]
+    inset = max(4, int((x1-x0)*.05))
+    def is_rule(y):
+        band = hr[max(0,y-6):min(height,y+7),x0+inset:x1-inset]
+        return bool(band.size and band.any(axis=0).mean() > .55)
+    boundaries = [cells[0]["y0"]] + [row["y1"] for row in cells]
+    edges = [i for i,y in enumerate(boundaries) if is_rule(y)]
+    for start, stop in zip(edges, edges[1:]):
+        if stop-start < 2:
+            continue
+        y0,y1 = boundaries[start],boundaries[stop]
+        ws = cell_words(words, x0, y0, x1, y1)
+        note = text_of(ws)
+        if not note:
+            continue
+        box = pdf_box([x0,y0,x1,y1],angle,width,height,rect)
+        for i in range(start,stop):
+            # Keep original unmerged OCR cell in the evidence and attach shared text separately.
+            rows[i][note_col]=note
+            cells[i]["merged_note_bbox"]=box
+            cells[i]["merged_note_text"]=note
+
+
+def extract_scan(page, meta, page_no, tessdata, active=None):
+    """OCR one scanned PDF page; never authorizes or silently repairs a rate."""
+    from tariff_parser import header, row_candidates, item_id, doc_date
+    words,xs,ys,hr,vr,angle,w,h=raster_page(page,tessdata)
+    rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
+    entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
+           "rotation_degrees":angle,"dpi":DPI,
+           "words":[{**word,"bbox":pdf_box(word["box"],angle,w,h,page.rect)} for word in words],
+           "grid_columns":xs,"grid_rows":ys,"rows":cells}
+    # Repeated headings are normal; require a recognized tariff header on each scan.
+    found=next(((i,hdr) for i,r in enumerate(rows[:5]) if (hdr:=header(r))),None)
+    if found is None:
+        return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
+    off,hdr=found
+    sig=tuple(hdr[k] for k in ("n","u","v","cur","date","note","conditions","vat","currency","width"))
+    relative=[x/w for x in xs]
+    trail={}
+    if active and active[0]==sig and active[3]==page_no-1 and len(active[2])==len(relative) and max(abs(a-b) for a,b in zip(active[2],relative))<.035:
+        trail=active[1]
+    attach_merged_notes(rows,cells,hdr["note"],words,xs,hr,angle,w,h,page.rect)
+    entry["recognized_header_row"]=off+1
+    entry["raw_header"]=rows[off]
+    out=[]
+    rejected=[]
+    for i,r in enumerate(rows[off+1:],off+1):
+        if not item_id(r,hdr):
+            # Shaded section headings and column numbers are not rates.
+            if r[hdr["u"]] and r[hdr["v"]] and any(c.isdigit() for c in r[hdr["v"]]):
+                rejected.append({"row":i+1,"reason":"OCR_ITEM_UNREADABLE_OR_MERGED","cells":r})
+            continue
+        rr=row_candidates([r],hdr,trail,meta,page_no,pdf_box([xs[0],ys[0],xs[-1],ys[-1]],angle,w,h,page.rect),i)
+        for rec in rr:
+            rate_cell=cells[i]["cells"][hdr["v"]]
+            rec.update(extraction_method="OCR_GRID",row_bbox=cells[i]["bbox"],
+                       rate_bbox=rate_cell["bbox"],ocr_rate_confidence=rate_cell["min_confidence"],
+                       ocr_review="REQUIRED")
+            if "merged_note_bbox" in cells[i]:
+                rec["note_bbox"]=cells[i]["merged_note_bbox"]
+            if rec["rate_kind"] in ("NUMERIC","PERCENT") and rate_cell["min_confidence"]<50:
+                rec["rate"]=""
+                rec["rate_kind"]="OCR_UNCERTAIN"
+                rec["ocr_review"]="LOW_RATE_CONFIDENCE"
+            out.append(rec)
+    entry["rejected_rows"]=rejected
+    issues=[{"page":page_no,"issue":"OCR_GRID_REVIEW_REQUIRED","candidates":len(out),"rejected_rows":len(rejected)}]
+    if not out:
+        issues.append({"page":page_no,"issue":"OCR_NO_TARIFF_ROWS"})
+    return out,issues,entry,(sig,trail,relative,page_no)

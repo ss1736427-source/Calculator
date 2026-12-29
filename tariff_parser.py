@@ -25,6 +25,16 @@ def doc_date(text):
         day,month,year=m.group(1).lower().split()
         return dt.date(int(year),months.index(month)+1,int(day)).isoformat()
     except (ValueError,TypeError):return 'UNKNOWN'
+def document_scope(text):
+    # A title may distinguish operator charges from non-operator services.
+    x=clean(text).lower()
+    if re.search(r'для\s+физических\s+лиц',x):
+        return 'NON_OPERATOR'
+    if re.search(r'для\s+российских\s+эксплуатантов|для\s+российских\s+перевозчиков',x):
+        return 'RUSSIAN_OPERATOR'
+    if re.search(r'для\s+иностранных\s+эксплуатантов|для\s+иностранных\s+перевозчиков',x):
+        return 'FOREIGN_OPERATOR'
+    return 'UNKNOWN'
 def currency(s):
     x=s.lower()
     if re.search(r'\brub\b|руб',x): return 'RUB'
@@ -36,12 +46,12 @@ def header(r):
     def find(pred):return next((i for i,x in enumerate(low) if pred(x)),None)
     name=find(lambda x:'наименование' in x)
     unit=find(lambda x:'единиц' in x or bool(re.search(r'ед\.?\s*измерен',x)))
-    rate=find(lambda x:bool(re.search(r'величина|размер|ставка|стоимость|тариф без|тариф с ндс|tariff before tax',x)) and ('ндс' in x or 'сбор' in x or 'стоимость' in x or 'тариф' in x))
+    rate=find(lambda x:bool(re.search(r'величина|размер|ставка|стоимость|цена|тариф без|тариф с ндс|tariff before tax',x)) and ('ндс' in x or 'сбор' in x or 'стоимость' in x or 'тариф' in x or 'руб' in x))
     if None in (name,unit,rate) or len({name,unit,rate})<3 or name<1 or '№' not in low[0]:return None
     # Multi-cell numbering (e.g. 1 | 2 | 3) or one numeric ID column.
     if any(low[i] for i in range(1,name)):return None
     h=low[rate]
-    vat='EXCLUDED' if re.search(r'без\s+(?:уч[её]та\s+)?ндс|without vat|before tax',h) else 'INCLUDED' if 'с ндс' in h else 'UNKNOWN'
+    vat='EXCLUDED' if re.search(r'без\s+(?:уч[её]та\s+)?ндс|without vat|before tax',h) else 'INCLUDED' if re.search(r'с\s+ндс|включая\s+ндс|с\s+уч[её]том\s+ндс|including vat',h) else 'UNKNOWN'
     return dict(n=name,u=unit,v=rate,vat=vat,currency=currency(h),cur=find(lambda x:'валют' in x),date=find(lambda x:'дата ввода' in x or 'дата начала действия' in x or 'effective from' in x),note=find(lambda x:'примечан' in x or 'доп. документ' in x),conditions=find(lambda x:'условия примен' in x),width=len(r))
 def item_id(r,h):
     pieces=[x.strip('.') for x in r[:h['n']] if x]
@@ -95,23 +105,32 @@ def geometry(table):
 def same_geometry(a,b):
     return len(a)==len(b) and max(abs(x-y) for x,y in zip(a,b))<=4
 def extract_pdf(path,meta,ocr=False,tessdata=None):
-    records=[];issues=[];evidence=[]; active=None
+    records=[];issues=[];evidence=[]; active=None; scan_active=None
     with pymupdf.open(path) as doc:
         first=doc[0].get_text() if len(doc) else ''
         hint=doc_date(first)
-        meta={**meta,'document_effective_hint':hint}
+        meta={**meta,'document_effective_hint':hint,'document_scope_hint':document_scope(first)}
         for ix,p in enumerate(doc,1):
             text=p.get_text(); entry={'page':ix,'text':text,'method':'PDF_TEXT'}
             if not text.strip():
                 active=None
                 if ocr:
                     try:
-                        tp=p.get_textpage_ocr(language='rus+eng',dpi=180,full=True,tessdata=tessdata)
-                        entry.update(text=p.get_text(textpage=tp),method='OCR_REVIEW')
-                        issues.append({'page':ix,'issue':'OCR_TEXT_REVIEW_NOT_TABLE'})
-                    except Exception as e:issues.append({'page':ix,'issue':'OCR_FAILED','detail':str(e)})
+                        from ocr_support import locate_tessdata
+                        tessdata=locate_tessdata(tessdata)
+                        if not tessdata: raise RuntimeError('Install Tesseract Russian and English language data')
+                        from scan_table import extract_scan
+                        rr, scan_issues, entry, scan_active=extract_scan(p,meta,ix,tessdata,scan_active)
+                        if ix==1:
+                            meta={**meta,'document_effective_hint':doc_date(entry['text']),
+                                  'document_scope_hint':document_scope(entry['text'])}
+                            for r in rr:r.update(document_effective_hint=meta['document_effective_hint'],document_scope_hint=meta['document_scope_hint'])
+                        records.extend(rr);issues.extend(scan_issues)
+                    except Exception as e:
+                        scan_active=None;issues.append({'page':ix,'issue':'OCR_FAILED','detail':str(e)})
                 else:issues.append({'page':ix,'issue':'OCR_REQUIRED'})
                 evidence.append(entry);continue
+            scan_active=None
             evidence.append(entry)
             try:
                 tables=p.find_tables().tables; extracted=0; recognized=False

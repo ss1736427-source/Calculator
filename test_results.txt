@@ -1,3 +1,5 @@
+test_versions_and_integrity (test_archive.ArchiveTests.test_versions_and_integrity) ... ok
+test_examples (test_calculation.CalculationContract.test_examples) ... ok
 test_bad_header (test_collector.Tests.test_bad_header) ... ok
 test_decimals (test_collector.Tests.test_decimals) ... ok
 test_dme_currency_date_and_conditions (test_collector.Tests.test_dme_currency_date_and_conditions) ... ok
@@ -14,12 +16,31 @@ test_no_fallback_for_expired_cert (test_collector.Tests.test_no_fallback_for_exp
 test_version_history (test_collector.Tests.test_version_history) ... ok
 test_windows_verified_fallback (test_collector.Tests.test_windows_verified_fallback) ... ok
 test_cascade (test_discovery.DiscoveryTests.test_cascade) ... ok
+test_failed_url_is_deferred (test_discovery.DiscoveryTests.test_failed_url_is_deferred) ... ok
+test_priority_and_resume (test_discovery.DiscoveryTests.test_priority_and_resume) ... ok
 test_relevant_and_safe (test_discovery.DiscoveryTests.test_relevant_and_safe) ... ok
+test_csv (test_formats.Formats.test_csv) ... ok
+test_docx (test_formats.Formats.test_docx) ... ok
+test_html (test_formats.Formats.test_html) ... ok
+test_json (test_formats.Formats.test_json) ... ok
+test_ods (test_formats.Formats.test_ods) ... ok
+test_signature (test_formats.Formats.test_signature) ... ok
+test_unknown (test_formats.Formats.test_unknown) ... ok
+test_xlsx (test_formats.Formats.test_xlsx) ... ok
+test_xml (test_formats.Formats.test_xml) ... ok
+test_xml_entity_rejected (test_formats.Formats.test_xml_entity_rejected) ... ok
 test_ambiguous (test_normalizer.NormalizerTests.test_ambiguous) ... ok
 test_explicit_priority (test_normalizer.NormalizerTests.test_explicit_priority) ... ok
 test_future_hint (test_normalizer.NormalizerTests.test_future_hint) ... ok
+test_explicit_languages (test_ocr_support.OCRSupport.test_explicit_languages) ... ok
+test_block_uncertain_rate_and_provenance (test_scan_table.ScanTableTests.test_block_uncertain_rate_and_provenance) ... ok
+test_cells_and_merged_notes (test_scan_table.ScanTableTests.test_cells_and_merged_notes) ... ok
+test_grid (test_scan_table.ScanTableTests.test_grid) ... ok
+test_invalid_item_is_not_repaired (test_scan_table.ScanTableTests.test_invalid_item_is_not_repaired) ... ok
+test_non_operator_scope_and_vat (test_scan_table.ScanTableTests.test_non_operator_scope_and_vat) ... ok
+test_reject_narrow_grid (test_scan_table.ScanTableTests.test_reject_narrow_grid) ... ok
 
 ----------------------------------------------------------------------
-Ran 20 tests in 0.042s
+Ran 41 tests in 1.117s
 
 OK

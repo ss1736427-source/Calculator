@@ -1,0 +1,209 @@
+"""Research prototype. No publication or verified-tariff claims."""
+import argparse, csv, datetime as dt, hashlib, json, re, ssl, sys, time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit, urlunsplit, quote
+from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
+from urllib.error import URLError
+from html.parser import HTMLParser
+from decimal import Decimal, InvalidOperation
+from tariff_parser import extract_rows, extract_pdf
+from document_router import detect, extract, EXTS, decode
+from source_discovery import ranked_links, DiscoveryQueue
+
+ROOT=Path(__file__).resolve().parent
+LIMIT=20*1024*1024
+def now(): return dt.datetime.now(dt.timezone.utc).isoformat()
+def clean(s): return ' '.join((s or '').split())
+def allowed(url, hosts):
+    try:
+        p=urlsplit(url); return p.scheme=='https' and p.hostname in hosts and p.username is None and p.password is None and p.port in (None,443)
+    except (ValueError,TypeError):return False
+def normalize_url(url):
+    # Preserve valid percent-escapes and URL delimiters; encode spaces and Unicode.
+    if any(ord(c)<32 or ord(c)==127 for c in url):
+        raise ValueError('Control character in URL')
+    p=urlsplit(url)
+    def escaped(part,safe):
+        return quote(re.sub(r'%(?![0-9a-fA-F]{2})','%25',part),safe=safe+'%')
+    return urlunsplit((p.scheme,p.netloc,escaped(p.path,"/:@!$&'()*+,;=-._~"),escaped(p.query,"/?@:!$&'()*+,;=-._~"),''))
+class SafeRedirect(HTTPRedirectHandler):
+    def __init__(self,hosts): self.hosts=hosts
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not allowed(newurl,self.hosts): raise ValueError('Redirect outside approved hosts')
+        return super().redirect_request(req,fp,code,msg,headers,normalize_url(newurl))
+def _download_verified(url,hosts,context):
+    with build_opener(SafeRedirect(hosts),HTTPSHandler(context=context)).open(Request(url,headers={'User-Agent':'BlueSkyCharges-Research/0.5','Accept':'application/pdf,text/html,*/*'}),timeout=12) as r:
+        b=r.read(LIMIT+1)
+        if len(b)>LIMIT: raise ValueError('File exceeds limit')
+        return b,r.geturl(),r.headers.get_content_type()
+def _native_context():
+    import truststore
+    context=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_mode=ssl.CERT_REQUIRED
+    context.check_hostname=True
+    return context
+def _issuer_error(exc):
+    reason=exc.reason if isinstance(exc,URLError) else exc
+    return isinstance(reason,ssl.SSLCertVerificationError) and getattr(reason,'verify_code',None) in (20,21)
+def download(url, hosts):
+    if not allowed(url,hosts): raise ValueError('Unapproved URL')
+    url=normalize_url(url)
+    try:
+        return _download_verified(url,hosts,ssl.create_default_context())
+    except (URLError,ssl.SSLCertVerificationError) as exc:
+        # Windows CryptoAPI can complete a missing intermediate chain.
+        # Only issuer-chain failures trigger the verified native retry.
+        if sys.platform!='win32' or not _issuer_error(exc): raise
+        try:
+            return _download_verified(url,hosts,_native_context())
+        except Exception as native_error:
+            raise RuntimeError(f'Default TLS issuer verification failed; Windows native verified retry failed: {native_error}') from native_error
+class Links(HTMLParser):
+    def __init__(self): super().__init__(); self.links=[]
+    def handle_starttag(self,tag,attrs):
+        if tag=='a':
+            href=dict(attrs).get('href','')
+            if href: self.links.append(href)
+def pdf_links(html,base,hosts):
+    parser=Links(); parser.feed(html)
+    result=set()
+    for x in parser.links:
+        if any(ord(c)<32 or ord(c)==127 for c in x): continue
+        try:
+            u=urljoin(base,x)
+            if allowed(u,hosts) and Path(urlsplit(u).path).suffix.lower() in EXTS - {'.html','.htm'}:
+                result.add(normalize_url(u))
+        except ValueError: continue
+    return sorted(result)
+def parse_decimal(s):
+    s=clean(s).replace(' ','').replace(',','.')
+    if not re.fullmatch(r'\d+(?:\.\d+)?',s): return None
+    try: return str(Decimal(s))
+    except InvalidOperation: return None
+def save_json(p,obj):
+    temp=p.with_name(p.name+'.tmp');temp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(p)
+def is_tariff_url(source,url):
+    prefix=source.get('tariff_path_prefix')
+    return not prefix or urlsplit(url).path.lower().startswith(prefix.lower())
+def parse_document(path,source,url,digest,folder,ocr=False,tessdata=None):
+    items,issues,evidence=(extract_pdf if path.suffix=='.pdf' else extract)(path,{'airport':source['id'],'url':url,'sha256':digest},ocr=ocr,tessdata=tessdata)
+    save_json(folder/(digest+'.evidence.json'),{'url':url,'sha256':digest,'pages':evidence})
+    return items,issues
+def collect(source,root,ocr=False,tessdata=None):
+    folder=root/source['id']; folder.mkdir(parents=True,exist_ok=True)
+    journal=folder/'versions.json'; old=json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else {}
+    queue_file=folder/'discovery_queue.json'
+    queue=DiscoveryQueue(json.loads(queue_file.read_text(encoding='utf-8')) if queue_file.exists() else {},allowed,source['hosts'],normalize_url,source['urls'])
+    events=[]; records=[]; parsed=set()
+    if source.get('discovery'):
+        for host in source['hosts']:queue.add('https://'+host+'/',55)
+    budget=source.get('max_pages',15)
+    if not isinstance(budget,int) or not 1<=budget<=100: raise ValueError('max_pages must be 1..100')
+    while queue.pending and len(queue.seen)<budget:
+        url=queue.pop(now())
+        try:
+            data,final_url,typ=download(url,source['hosts'])
+            digest=hashlib.sha256(data).hexdigest(); prior=old.get(url,[])
+            state='UNCHANGED' if prior and prior[-1]['sha256']==digest else 'NEW' if not prior else 'CHANGED'
+            ext=detect(data,final_url,typ)
+            if ext=='.bin': raise ValueError('Unsupported content type: '+typ)
+            path=folder/(digest+ext)
+            if not path.exists(): path.write_bytes(data)
+            entry={'url':url,'final_url':final_url,'sha256':digest,'observed_at':now(),'format':ext}
+            if state!='UNCHANGED': old.setdefault(url,[]).append(entry)
+            event={**entry,'state':state,'format':ext,'issues':[],'candidates':0}
+            if ext!='.html':
+                if digest in parsed:
+                    event['duplicate_content']=True; events.append(event);save_json(journal,old);save_json(queue_file,queue.state());continue
+                items,issues=parse_document(path,source,final_url,digest,folder,ocr,tessdata)
+                for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
+                parsed.add(digest); records.extend(items); event.update(candidates=len(items),issues=issues)
+            else:
+                items,issues,evidence=extract(path,{'airport':source['id'],'url':final_url,'sha256':digest},ocr=ocr,tessdata=tessdata)
+                save_json(folder/(digest+'.evidence.json'),{'url':final_url,'sha256':digest,'pages':evidence})
+                if digest not in parsed:
+                    for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
+                    records.extend(items); parsed.add(digest); event.update(candidates=len(items))
+                html=decode(data);links=pdf_links(html,final_url,source['hosts'])
+                scores=ranked_links(html,final_url,source['hosts'],allowed,normalize_url,EXTS-{'.html','.htm'},source.get('tariff_path_prefix'))
+                relevant={u:score for u,score in scores.items() if u in links and is_tariff_url(source,u)}
+                event['pdf_links']=len(links);event['tariff_links']=len(relevant);event['excluded_supplementary_links']=len(links)-len(relevant)
+                queue.add_many(relevant)
+                if source.get('discovery'):
+                    discovered={u:score for u,score in scores.items() if u not in links}
+                    queue.add_many(discovered);event['discovered_links']=len(discovered)
+                if not links and not items: event['issues'].extend(issues)
+            events.append(event)
+        except Exception as e:
+            events.append({'url':url,'state':'ERROR','observed_at':now(),'error':str(e)});queue.defer(url)
+        save_json(journal,old);save_json(queue_file,queue.state())
+        time.sleep(.4)
+    save_json(journal,old);save_json(queue_file,queue.state())
+    return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':events,'queue_remaining':len(queue.state()['pending']),'records':records}
+def _offline_one(task):
+    path,source,url,entry,folder,ocr,tessdata=task
+    digest=entry['sha256']
+    try:
+        if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Saved document hash mismatch')
+        items,issues=parse_document(path,source,entry.get('final_url',url),digest,folder,ocr,tessdata)
+        for row in items:row['observed_at']=entry.get('observed_at','UNKNOWN')
+        return items,{'url':url,'sha256':digest,'state':'LOCAL_REPLAY','format':path.suffix,'issues':issues,'candidates':len(items)}
+    except Exception as e:return [],{'url':url,'state':'ERROR','error':str(e)}
+def collect_offline(source,root,ocr=False,tessdata=None,all_versions=False,workers=1):
+    from archive_index import saved_path
+    folder=root/source['id']; journal=folder/'versions.json'; events=[];records=[];tasks=[]
+    if not journal.exists():
+        return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':[{'state':'ERROR','error':'No saved versions.json'}],'queue_remaining':0,'records':[]}
+    old=json.loads(journal.read_text(encoding='utf-8')); processed=set()
+    for url,versions in old.items():
+        if not versions:continue
+        if not is_tariff_url(source,url):
+            events.append({'url':url,'state':'SKIPPED_SUPPLEMENTARY'});continue
+        for entry in (versions if all_versions else versions[-1:]):
+            try:
+                path=saved_path(folder,entry);digest=entry['sha256']
+            except (ValueError,OSError) as exc:
+                events.append({'url':url,'state':'ERROR','error':str(exc)});continue
+            if digest in processed:continue
+            processed.add(digest);tasks.append((path,source,url,entry,folder,ocr,tessdata))
+    # Process isolation, not threads: PyMuPDF table analysis is not thread-safe.
+    if workers>1 and len(tasks)>1:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            results=list(pool.map(_offline_one,tasks))
+    else:results=list(map(_offline_one,tasks))
+    for items,event in results:
+        records.extend(items);events.append(event)
+    return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':events,'queue_remaining':0,'records':records}
+def main():
+    parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args()
+    if args.all_versions and not args.offline:parser.error('--all-versions requires --offline')
+    from ocr_support import locate_tessdata
+    args.tessdata=locate_tessdata(args.tessdata)
+    root=args.output; root.mkdir(parents=True,exist_ok=True)
+    sources=json.loads(args.sources.read_text(encoding='utf-8'))
+    if args.airport:
+        sources=[x for x in sources if x['id']==args.airport.upper()]
+        if not sources: parser.error('Unknown airport in sources.json')
+    results=[collect_offline(x,root,args.ocr,args.tessdata,args.all_versions,args.workers) if args.offline else collect(x,root,args.ocr,args.tessdata) for x in sources]
+    from archive_index import build_index
+    archive=build_index(sources,root);save_json(root/'archive_index.json',archive)
+    from tariff_normalizer import enrich
+    rows=[enrich(r) for x in results for r in x.pop('records')]
+    for r in rows:r['archive_only']=args.all_versions
+    has_errors=any(e['state']=='ERROR' for x in results for e in x['events'])
+    incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
+    run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
+    prefix='archive_' if args.all_versions else ''
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.7-dev2','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'candidates':len(rows),'archive':archive['summary']})
+    fields=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','observed_at','archive_only']
+    with (root/(prefix+'candidates.csv')).open('w',encoding='utf-8-sig',newline='') as f:
+        w=csv.DictWriter(f,fieldnames=fields,delimiter=';');w.writeheader()
+        for row in rows:
+            w.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
+    for x in results:
+        print(x['airport'], 'documents:',sum(e.get('format')=='.pdf' for e in x['events']),'errors:',sum(e['state']=='ERROR' for e in x['events']),'candidates:',sum(e.get('candidates',0) for e in x['events']))
+    print('PUBLICATION BLOCKED; REVIEW candidates:',len(rows))
+    print('RUN STATUS:',run_status)
+    return 2 if not rows else 3 if run_status=='PARTIAL' else 0
+if __name__=='__main__': sys.exit(main())

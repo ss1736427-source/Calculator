@@ -1,3 +1,33 @@
+# BlueSky Calculator / Data Collector — v0.7-dev2
+
+Промежуточная инженерная версия, **не эксплуатационный расчёт**. Данные OCR и исторических редакций остаются REVIEW и исключены из TEST_VERIFIED-расчёта интерфейса. Публикация тарифов BLOCKED.
+
+## Установка и запуск Windows
+
+1. Распакуйте архив поверх существующей папки проекта с заменой файлов. Не удаляйте `output` (оригиналы и журнал версий) и `.venv`. Сохраните копию предыдущих выгрузок, если необходима их точная реплика.
+2. Установите Tesseract OCR с языковыми моделями Russian (rus) и English (eng). При стандартной установке каталог определяется автоматически. При нестандартной задайте `TESSDATA_PREFIX` либо аргумент `--tessdata "C:\Program Files\Tesseract-OCR\tessdata"`. Нужен также исполняемый файл Tesseract в PATH или стандартном Program Files.
+3. `START_UI_WINDOWS.bat` — интерфейс BlueSky, установка зависимостей при запуске, ONLINE/OFFLINE. `START_OFFLINE_WINDOWS.bat` — повторное чтение сохранённых оригиналов без обращения к сайтам (при отсутствии новых Python-зависимостей установщик обращается к pip).
+4. `START_WINDOWS.bat` — новый сетевой сбор. За один проход используется ограниченный бюджет URL; очередь сохраняется в `output/<airport>/discovery_queue.json`. Повторный запуск продолжает необработанные ссылки, проверяя явно указанные стартовые источники.
+5. Для полного исторического анализа: `START_OFFLINE_WINDOWS.bat --all-versions --workers 4`. По умолчанию анализируются последние сохранённые версии каждого URL (не означает, что тариф действует сейчас). Для меньшей нагрузки оставьте один процесс.
+
+## Изменения v0.7-dev2
+
+- Распознавание сканированных PDF с табличной сеткой: коррекция небольшого наклона, выделение линий, OCR без линий, привязка слов к ячейкам. Сохраняются исходный текст, координаты на оригинальной странице, уверенность числовой ячейки, исходный номер строки, дата и примечания.
+- Нечитаемый номер строки не реконструируется; такой фрагмент остаётся в evidence. Для числовой OCR-ячейки с min confidence < 50 нормализованное значение блокируется (OCR_UNCERTAIN). Порог — технический фильтр, не доказательство точности. Примечание из объединённой ячейки переносится только в пределах обнаруженных границ.
+- Разделение цены с НДС и без НДС; явный заголовок документа может дать подсказку RUSSIAN_OPERATOR, FOREIGN_OPERATOR или NON_OPERATOR. Отсутствие такой подсказки не подтверждает применимость.
+- Очередь: проверка разрешённых HTTPS-хостов и порта, приоритет тарифных документов, исключение явно новостных/рекламных/закупочных ссылок, сохранение необработанных ссылок и отложенные повторы ошибок.
+- Архив: `archive_index.json` содержит все журнальные редакции, дату получения, последнюю версию URL, имя оригинала и статус SHA-256. `--all-versions` обрабатывает каждое уникальное содержимое на аэропорт и сохраняет `archive_report.json` и `archive_candidates.csv` отдельно от рабочей выгрузки. Дата наблюдения не является датой действия. Для сравнения редакций требуется сопоставление услуг и условий; автоматическая верификация не реализована.
+- Дополнительные поля CSV: `extraction_method`, `row_bbox`, `rate_bbox`, `note_bbox`, `ocr_rate_confidence`, `ocr_review`, `document_scope_hint`, `observed_at`, `archive_only`. Все OCR-кандидаты, архивные строки и явно неоператорские тарифы исключены из интерфейсного TEST_VERIFIED-расчёта.
+- Полный набор тестов: `python -m unittest -v`. Режим ONLINE выдаёт кандидаты текущего прохода; OFFLINE консолидирует сохранённые оригиналы, включая данные предыдущих проходов. Оригиналы не удаляются.
+
+## Ограничения
+
+Результаты OCR не считаются верифицированными; возможны пропуски, ошибки букв/цифр, сложные объединённые ячейки и страницы без распознанного заголовка. Автоматический выбор применимой редакции, подтверждение договорных тарифов, AIP/API, динамические сайты и OCR произвольных изображений остаются следующими этапами. Практическая проверка Windows и сетевого доступа требуется отдельно.
+
+---
+
+## История предыдущих версий (инструкции ниже относятся к старым сборкам)
+
 # BlueSky Data Collector v0.3 — экспериментальный сбор тарифов
 
 Обновление v0.2 по архиву оригинальных документов пользователя. Все кандидаты REVIEW, публикация BLOCKED, расчёты запрещены.
@@ -37,3 +67,9 @@
 
 ## v0.5 — bounded source discovery
 Enabled same-host, keyword-based link discovery from configured seeds and host homepages. `discovery` enables the feature; `max_pages` bounds unique URL attempts (1–100, configured 30). Existing PDF path restrictions remain in effect. This is not global ICAO discovery, JavaScript rendering, or tariff verification. Live network coverage has not been tested. Publication remains blocked. Run `python -m unittest -v` for regression tests.
+
+### v0.6 multi-format preview
+Online and offline route documents by signature and format. PDF parser preserved. HTML/CSV/XLSX/JSON tested with synthetic Russian tariff tables; XML, XLS, DOCX and ODF adapters require real fixtures. JSON/XML require matching flat table headers; no commercial API schema mapping yet. ZIP, TXT, browser automation and image OCR are not implemented by this release. Unknown formats remain review/error. All candidates remain REVIEW. Install updated requirements before launching. Existing output must be retained.
+
+### 0.7-dev1
+OCR review evidence is enabled by default; install Tesseract with rus and eng language data on Windows. Use --no-ocr to disable. OCR text is not a verified tariff.
