@@ -27,7 +27,14 @@ def build_index(sources,root):
     for source in sources:
         folder=root/source["id"];journal=folder/"versions.json"
         if not journal.is_file():continue
-        for url,history in json.loads(journal.read_text(encoding="utf-8")).items():
+        histories=json.loads(journal.read_text(encoding="utf-8"))
+        # Normalize percent-encoding for comparing a manually supplied source against online observations.
+        from urllib.parse import urlsplit,unquote
+        def source_key(url):
+            p=urlsplit(url)
+            return p.scheme,p.netloc,unquote(p.path),p.query
+        online_latest={source_key(u):h[-1]['sha256'] for u,h in histories.items() if not u.startswith('manual:') and h}
+        for url,history in histories.items():
             for i,entry in enumerate(history):
                 digest=entry.get("sha256","")
                 status="UNKNOWN";filename=None
@@ -38,9 +45,21 @@ def build_index(sources,root):
                     status="SHA256_OK" if verified[key] else "HASH_MISMATCH"
                     filename=path.name
                 except (ValueError,OSError) as exc:status=str(exc)
-                versions.append({"airport":source["id"],"url":url,"final_url":entry.get("final_url",url),
+                manual=url.startswith('manual:')
+                source_url=entry.get("final_url",url)
+                latest=i==len(history)-1
+                if manual and source_key(source_url) in online_latest:
+                    latest=latest and online_latest[source_key(source_url)]==digest
+                extraction={}
+                try:
+                    if not re.fullmatch(r'[a-f0-9]{64}',digest):raise ValueError('Invalid hash')
+                    record=json.loads((folder/(digest+'.extraction.json')).read_text(encoding='utf-8'))
+                    if record.get('sha256')==digest:extraction={k:record.get(k) for k in ('candidates','issues','processed_at')}
+                except (OSError,ValueError,TypeError):pass
+                versions.append({"airport":source["id"],"url":source_url if manual else url,"final_url":source_url,
                                  "sha256":digest,"observed_at":entry.get("observed_at","UNKNOWN"),
-                                 "version":i+1,"latest_for_url":i==len(history)-1,
+                                 "version":i+1,"latest_for_url":latest,
+                                 "acquisition":"MANUAL_IMPORT" if manual else "ONLINE","original_name":entry.get("original_name"),"extraction":extraction,
                                  "local_file":filename,"integrity":status})
     return {"versions":versions,"summary":{"observations":len(versions),
               "unique_originals":len(verified),"sha256_ok":sum(verified.values()),

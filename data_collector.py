@@ -2,7 +2,7 @@
 import argparse, csv, datetime as dt, hashlib, json, re, ssl, sys, time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit, quote
+from urllib.parse import urljoin, urlsplit, urlunsplit, quote, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 from urllib.error import URLError
 from html.parser import HTMLParser
@@ -88,13 +88,31 @@ def is_tariff_url(source,url):
     return not prefix or urlsplit(url).path.lower().startswith(prefix.lower())
 def parse_document(path,source,url,digest,folder,ocr=False,tessdata=None):
     items,issues,evidence=(extract_pdf if path.suffix=='.pdf' else extract)(path,{'airport':source['id'],'url':url,'sha256':digest},ocr=ocr,tessdata=tessdata)
-    save_json(folder/(digest+'.evidence.json'),{'url':url,'sha256':digest,'pages':evidence})
+    evidence_path=folder/(digest+'.evidence.json');diagnostic=folder/(digest+'.extraction.json')
+    # A weaker replay (e.g. OCR languages no longer available) cannot destroy
+    # the material supporting retained candidates from the same immutable original.
+    prior_count=0
+    try:
+        prior=json.loads(diagnostic.read_text(encoding='utf-8'))
+        prior_count=max(prior.get('candidates',0),prior.get('retained_evidence_count',0))
+    except (OSError,ValueError,TypeError):pass
+    preserve=evidence_path.is_file() and (not items or len(items)<prior_count)
+    if not preserve:save_json(evidence_path,{'url':url,'sha256':digest,'pages':evidence})
+    save_json(diagnostic,{'sha256':digest,'candidates':len(items),'issues':issues,'processed_at':now(),
+                         'retained_evidence_count':prior_count if preserve else len(items)})
     return items,issues
 def collect(source,root,ocr=False,tessdata=None):
     folder=root/source['id']; folder.mkdir(parents=True,exist_ok=True)
     journal=folder/'versions.json'; old=json.loads(journal.read_text(encoding='utf-8')) if journal.exists() else {}
     queue_file=folder/'discovery_queue.json'
-    queue=DiscoveryQueue(json.loads(queue_file.read_text(encoding='utf-8')) if queue_file.exists() else {},allowed,source['hosts'],normalize_url,source['urls'])
+    queue_state=json.loads(queue_file.read_text(encoding='utf-8')) if queue_file.exists() else {}
+    policy=source.get('queue_policy')
+    if policy and queue_state.get('policy')!=policy:
+        # Keep attempt history, discard the obsolete broad-discovery pending queue.
+        queue_state={'attempts':queue_state.get('attempts',{})}
+    queue=DiscoveryQueue(queue_state,allowed,source['hosts'],normalize_url,source['urls'])
+    def persist_queue():
+        save_json(queue_file,{**queue.state(),'policy':policy})
     events=[]; records=[]; parsed=set()
     if source.get('discovery'):
         for host in source['hosts']:queue.add('https://'+host+'/',55)
@@ -108,14 +126,16 @@ def collect(source,root,ocr=False,tessdata=None):
             state='UNCHANGED' if prior and prior[-1]['sha256']==digest else 'NEW' if not prior else 'CHANGED'
             ext=detect(data,final_url,typ)
             if ext=='.bin': raise ValueError('Unsupported content type: '+typ)
+            if ext=='.html' and Path(unquote(urlsplit(url).path)).suffix.lower() in EXTS-{'.html','.htm'}:
+                raise ValueError('Expected document, received HTML (download page or access error); use manual original import')
             path=folder/(digest+ext)
             if not path.exists(): path.write_bytes(data)
-            entry={'url':url,'final_url':final_url,'sha256':digest,'observed_at':now(),'format':ext}
+            entry={'url':url,'final_url':final_url,'sha256':digest,'observed_at':now(),'format':ext,'tariff_candidate':bool(source.get('document_pattern') and ext!='.html')}
             if state!='UNCHANGED': old.setdefault(url,[]).append(entry)
             event={**entry,'state':state,'format':ext,'issues':[],'candidates':0}
             if ext!='.html':
                 if digest in parsed:
-                    event['duplicate_content']=True; events.append(event);save_json(journal,old);save_json(queue_file,queue.state());continue
+                    event['duplicate_content']=True; events.append(event);save_json(journal,old);persist_queue();continue
                 items,issues=parse_document(path,source,final_url,digest,folder,ocr,tessdata)
                 for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
                 parsed.add(digest); records.extend(items); event.update(candidates=len(items),issues=issues)
@@ -126,7 +146,7 @@ def collect(source,root,ocr=False,tessdata=None):
                     for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
                     records.extend(items); parsed.add(digest); event.update(candidates=len(items))
                 html=decode(data);links=pdf_links(html,final_url,source['hosts'])
-                scores=ranked_links(html,final_url,source['hosts'],allowed,normalize_url,EXTS-{'.html','.htm'},source.get('tariff_path_prefix'))
+                scores=ranked_links(html,final_url,source['hosts'],allowed,normalize_url,EXTS-{'.html','.htm'},source.get('tariff_path_prefix'),source.get('document_pattern'))
                 relevant={u:score for u,score in scores.items() if u in links and is_tariff_url(source,u)}
                 event['pdf_links']=len(links);event['tariff_links']=len(relevant);event['excluded_supplementary_links']=len(links)-len(relevant)
                 queue.add_many(relevant)
@@ -137,9 +157,9 @@ def collect(source,root,ocr=False,tessdata=None):
             events.append(event)
         except Exception as e:
             events.append({'url':url,'state':'ERROR','observed_at':now(),'error':str(e)});queue.defer(url)
-        save_json(journal,old);save_json(queue_file,queue.state())
+        save_json(journal,old);persist_queue()
         time.sleep(.4)
-    save_json(journal,old);save_json(queue_file,queue.state())
+    save_json(journal,old);persist_queue()
     return {'airport':source['id'],'scope':source['scope'],'coverage':'NOT_CONFIRMED','events':events,'queue_remaining':len(queue.state()['pending']),'records':records}
 def _offline_one(task):
     path,source,url,entry,folder,ocr,tessdata=task
@@ -148,7 +168,7 @@ def _offline_one(task):
         if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Saved document hash mismatch')
         items,issues=parse_document(path,source,entry.get('final_url',url),digest,folder,ocr,tessdata)
         for row in items:row['observed_at']=entry.get('observed_at','UNKNOWN')
-        return items,{'url':url,'sha256':digest,'state':'LOCAL_REPLAY','format':path.suffix,'issues':issues,'candidates':len(items)}
+        return items,{'url':entry.get('final_url',url),'sha256':digest,'state':'LOCAL_REPLAY','format':path.suffix,'issues':issues,'candidates':len(items)}
     except Exception as e:return [],{'url':url,'state':'ERROR','error':str(e)}
 def collect_offline(source,root,ocr=False,tessdata=None,all_versions=False,workers=1):
     from archive_index import saved_path
@@ -158,9 +178,15 @@ def collect_offline(source,root,ocr=False,tessdata=None,all_versions=False,worke
     old=json.loads(journal.read_text(encoding='utf-8')); processed=set()
     for url,versions in old.items():
         if not versions:continue
-        if not is_tariff_url(source,url):
+        if not url.startswith('manual:') and not is_tariff_url(source,url):
             events.append({'url':url,'state':'SKIPPED_SUPPLEMENTARY'});continue
         for entry in (versions if all_versions else versions[-1:]):
+            if source.get('document_pattern') and not url.startswith('manual:') and not entry.get('tariff_candidate'):
+                path_name=unquote(urlsplit(url).path)
+                if not re.search(source['document_pattern'],path_name,re.I) and url not in source['urls']:
+                    events.append({'url':url,'state':'SKIPPED_SUPPLEMENTARY'});continue
+                if entry.get('format') in ('.html','.htm'):
+                    events.append({'url':url,'state':'SKIPPED_SUPPLEMENTARY'});continue
             try:
                 path=saved_path(folder,entry);digest=entry['sha256']
             except (ValueError,OSError) as exc:
@@ -200,6 +226,8 @@ def merge_candidates(path, incoming, fields):
     temp.replace(path)
     return rows
 
+CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','observed_at','archive_only']
+
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args()
     if args.all_versions and not args.offline:parser.error('--all-versions requires --offline')
@@ -220,8 +248,8 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev2','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
-    fields=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','observed_at','archive_only']
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev3','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex
     catalog=reindex(root,configured)

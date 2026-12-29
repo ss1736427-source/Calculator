@@ -4,7 +4,22 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT=Path(__file__).resolve().parent
 TOKEN=secrets.token_urlsafe(32)
-lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None}
+lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None}
+def sources():return json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
+def ocr_status():
+    from scan_table import locate_tesseract
+    from ocr_support import locate_tessdata
+    engine=bool(locate_tesseract());languages=bool(locate_tessdata())
+    return {'available':engine and languages,'engine':engine,'languages':languages}
+def run_document(action,args):
+    try:
+        from document_import import install_original,process_saved
+        result=(install_original if action=='import' else process_saved)(sources(),ROOT/'output',*args)
+        with lock:state.update(exit_code=0 if result.get('candidates',0) else 3,document_action=result)
+    except Exception as e:
+        with lock:state.update(error=str(e),exit_code=1)
+    finally:
+        with lock:state.update(running=False)
 def run(mode):
     try:
         with (ROOT/'collector-ui.log').open('wb') as log:
@@ -41,8 +56,13 @@ class Handler(BaseHTTPRequestHandler):
                     if fresh and (folder/'catalog_report.json').is_file():rpt['catalog']=json.loads((folder/'catalog_report.json').read_text(encoding='utf-8'))
                     index=folder/'archive_index.json'
                     rpt['archive_index']=json.loads(index.read_text(encoding='utf-8')) if index.is_file() else {'versions':[]}
-                    rpt['configured_sources']=json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
-                    return self.send({'csv':(catalog if fresh else current).read_text(encoding='utf-8-sig'),'report':rpt})
+                    rpt['configured_sources']=sources()
+                    rpt['ocr_status']=ocr_status()
+                    action=folder/'document_action.json'
+                    rpt['document_action']=json.loads(action.read_text(encoding='utf-8')) if action.is_file() else None
+                    from data_collector import CANDIDATE_FIELDS
+                    selected=catalog if fresh else current
+                    return self.send({'csv':selected.read_text(encoding='utf-8-sig') if selected.is_file() else ';'.join(CANDIDATE_FIELDS)+'\n','report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
         if urlsplit(self.path).path=='/api/original':
             # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
@@ -63,10 +83,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send({},status=404)
     def do_POST(self):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)
-        if self.path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
+        path=urlsplit(self.path).path
+        if path in ('/api/import','/api/replay'):
+            from document_import import get_source,validate_upload
+            from data_collector import LIMIT
+            try:
+                q=parse_qs(urlsplit(self.path).query);airport=q['airport'][0];src=get_source(sources(),airport)
+                if path=='/api/import':
+                    length=int(self.headers.get('Content-Length','0'))
+                    if not 0<length<=LIMIT:raise ValueError('Файл пуст или больше 20 МБ')
+                    body=self.rfile.read(length)
+                    if len(body)!=length:raise ValueError('Файл получен не полностью')
+                    url=q['url'][0];name=q['name'][0];validate_upload(src,url,name,body)
+                    args=(airport,url,name,body)
+                else:
+                    digest=q['sha'][0]
+                    if not re.fullmatch(r'[a-f0-9]{64}',digest):raise ValueError('Недопустимый SHA-256')
+                    args=(airport,digest)
+            except Exception as e:return self.send({'error':str(e)},status=400)
+            with lock:
+                if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
+                state.update(running=True,exit_code=None,error=None,document_action=None)
+            threading.Thread(target=run_document,args=(path.rsplit('/',1)[1],args),daemon=True).start()
+            return self.send({'started':True},status=202)
+        if path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
         with lock:
             if state['running']: return self.send({'error':'running'},status=409)
-            state.update(running=True,exit_code=None,error=None)
+            state.update(running=True,exit_code=None,error=None,document_action=None)
         threading.Thread(target=run,args=(self.path.rsplit('/',1)[1],),daemon=True).start(); self.send({'started':True},status=202)
 if __name__=='__main__':
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()

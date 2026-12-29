@@ -46,13 +46,54 @@
     "id": "VVO",
     "name": "Владивосток",
     "hosts": [
-      "aerovlad.ru"
+      "aerovlad.ru",
+      "aotv.aerovlad.ru"
     ],
     "urls": [
-      "https://aerovlad.ru/media/8490b299-c3b5-47f8-9217-4b939512cb93/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-%28%D0%BE%D1%80%D0%B4.-575-%D0%BE%D1%82-22.08.2025-%D0%B3.%29-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      "https://aerovlad.ru/ru/partners/aviakompaniiam/dokumenty",
+      "https://aotv.aerovlad.ru/page78810796.html",
+      "https://aerovlad.ru/media/53728813-7e07-4c6a-a17d-39edb95ec5c5/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-532-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
+      "https://aerovlad.ru/media/914950cd-1d0c-44d4-baae-90022412c179/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-533-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
+      "https://aerovlad.ru/media/ee131f19-b204-4b9e-9ceb-821aa3be91f8/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4-797-%D0%BE%D1%82-15.12.2026)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
+      "https://aerovlad.ru/media/964048d1-a9ad-41d1-929c-2ebca580c75b/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-465-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
+      "https://aerovlad.ru/media/0cd54cf0-0f56-4f0e-804d-fa1f3d1fa820/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4-771-%D0%BE%D1%82-08.12.2026)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
     ],
-    "scope": "Известный прейскурант российских эксплуатантов; актуальность не подтверждена",
-    "discovery": true,
-    "max_pages": 30
+    "scope": "Официальные разделы аэропорта и терминала; опубликованные прейскуранты, сканы — OCR со сверкой.",
+    "discovery": false,
+    "max_pages": 30,
+    "manual_links": [
+      {
+        "label": "Прейскурант аэропорта · российские эксплуатанты · с 11.08.2026",
+        "url": "https://aerovlad.ru/media/53728813-7e07-4c6a-a17d-39edb95ec5c5/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-532-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      },
+      {
+        "label": "Прейскурант аэропорта · иностранные эксплуатанты · с 11.08.2026",
+        "url": "https://aerovlad.ru/media/914950cd-1d0c-44d4-baae-90022412c179/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-533-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      },
+      {
+        "label": "Прейскурант терминала · российские эксплуатанты · с 16.12.2026",
+        "url": "https://aerovlad.ru/media/ee131f19-b204-4b9e-9ceb-821aa3be91f8/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4-797-%D0%BE%D1%82-15.12.2026)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      },
+      {
+        "label": "Прейскурант терминала · иностранные эксплуатанты · с 11.08.2026",
+        "url": "https://aerovlad.ru/media/964048d1-a9ad-41d1-929c-2ebca580c75b/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-465-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      },
+      {
+        "label": "Прейскурант терминала · физлица и сторонние организации · с 11.12.2026",
+        "url": "https://aerovlad.ru/media/0cd54cf0-0f56-4f0e-804d-fa1f3d1fa820/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4-771-%D0%BE%D1%82-08.12.2026)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf"
+      }
+    ],
+    "source_pages": [
+      {
+        "label": "Аэропорт · документы / ставки и тарифы",
+        "url": "https://aerovlad.ru/ru/partners/aviakompaniiam/dokumenty"
+      },
+      {
+        "label": "Терминал · ставки и тарифы",
+        "url": "https://aotv.aerovlad.ru/page78810796.html"
+      }
+    ],
+    "queue_policy": "VVO_TARIFF_INDEX_20261229",
+    "document_pattern": "прейскурант.*(?:аэропортов|наземн|орд)|тариф.*(?:аэропортов|наземн)"
   }
 ]

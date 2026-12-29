@@ -20,7 +20,7 @@ TARIFF=re.compile(r'тариф|прейскурант|сборы|сборов|ta
 PARTNERS=re.compile(r'авиакомпан|перевозчик|партнер|партнёр|airlines|partners|handling',re.I)
 NOISE=re.compile(r'(^|[/_ -])(news|novosti|press[-_]?center|procurement|zakupki|advertising|reklama|tenders?|vacancies)([/_ .-]|$)|новост|закупк|реклам|ваканси|тендер',re.I)
 
-def ranked_links(html,base,hosts,allowed,normalize,extensions=(),tariff_prefix=None):
+def ranked_links(html,base,hosts,allowed,normalize,extensions=(),tariff_prefix=None,document_pattern=None):
     """Return scores for likely navigation and documents. Explicit source seeds bypass this filter."""
     parser=AnchorParser();parser.feed(html);found={}
     for href,label in parser.links:
@@ -33,6 +33,7 @@ def ranked_links(html,base,hosts,allowed,normalize,extensions=(),tariff_prefix=N
             is_doc=PurePosixPath(path).suffix.lower() in extensions
             if NOISE.search(text) and not (tariff_prefix and path.lower().startswith(tariff_prefix.lower())):continue
             if is_doc:
+                if document_pattern and not re.search(document_pattern,text,re.I):continue
                 if tariff_prefix and not path.lower().startswith(tariff_prefix.lower()):continue
                 score=100 if TARIFF.search(text) or tariff_prefix else 45
             elif TARIFF.search(text):

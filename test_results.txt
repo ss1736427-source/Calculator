@@ -52,9 +52,26 @@ test_explicit_dates_not_order_dates (test_v08_dev2.Dev2Regression.test_explicit_
 test_new_hash_archives_old_observation_and_keeps_other_airport (test_v08_dev2.Dev2Regression.test_new_hash_archives_old_observation_and_keeps_other_airport) ... ok
 test_partial_run_keeps_other_airports_and_missing_documents (test_v08_dev2.Dev2Regression.test_partial_run_keeps_other_airports_and_missing_documents) ... ok
 test_same_variant_conflicting_price_flags_both_not_dropped (test_v08_dev2.Dev2Regression.test_same_variant_conflicting_price_flags_both_not_dropped) ... ok
+test_failed_ocr_is_visible_and_original_retained (test_v08_dev3.Dev3Tests.test_failed_ocr_is_visible_and_original_retained) ... ok
+test_import_original_dedup_and_replay (test_v08_dev3.Dev3Tests.test_import_original_dedup_and_replay) ... ok
+test_local_http_import_and_download_original (test_v08_dev3.Dev3Tests.test_local_http_import_and_download_original) ... 127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/results HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/import?airport=VVO&url=https%3A%2F%2Faerovlad.ru%2Ftariff.csv&name=tariff.csv HTTP/1.1" 403 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/import?airport=VVO&url=https%3A%2F%2Faerovlad.ru%2Ftariff.csv&name=tariff.csv HTTP/1.1" 202 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/results HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/original?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "POST /api/replay?airport=VVO&sha=5708e57177f7abc5d576dd91c6ddf2415828a29ca1a61b82c3f6af4104b8446f HTTP/1.1" 202 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
+127.0.0.1 - - [29/Dec/2026 08:14:53] "GET /api/status HTTP/1.1" 200 -
+ok
+test_manual_rejects_bad_source_and_file (test_v08_dev3.Dev3Tests.test_manual_rejects_bad_source_and_file) ... ok
+test_online_url_revision_not_replaced_by_manual_observation (test_v08_dev3.Dev3Tests.test_online_url_revision_not_replaced_by_manual_observation) ... ok
+test_vvo_targeted_seeds_and_queue_migration (test_v08_dev3.Dev3Tests.test_vvo_targeted_seeds_and_queue_migration) ... ok
+test_weaker_replay_preserves_evidence (test_v08_dev3.Dev3Tests.test_weaker_replay_preserves_evidence) ... ok
 
 ----------------------------------------------------------------------
-Ran 54 tests in 0.411s
+Ran 61 tests in 1.167s
 
 OK
 PASS date picks earlier before future start
@@ -96,3 +113,6 @@ PASS 20 comparable transitions in actual catalog; standalone UI script executed 
 PASS DME actual two customer categories, dates and grouped tariff card
 PASS actual archive journal and compact source cards
 PASS demo 620 × 78 + 315 × 78 = 72930.00
+PASS missing rate cards hidden, top result and service amount; PARTIAL preserved
+PASS official links, manual original upload and OCR diagnostic
+PASS: real VVO #532 PDF, 6 pages without native text, 48 OCR candidates with start 2026-08-11; preserved after weaker replay; SHA-256 verified; OCR remains REVIEW
