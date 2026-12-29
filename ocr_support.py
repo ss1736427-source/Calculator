@@ -1,5 +1,6 @@
 """Model discovery and offline-ready embedded OCR. No system installation needed."""
 import hashlib, os, shutil
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,6 +18,37 @@ def locate_tessdata(explicit=None):
         if value and all((Path(value)/(lang+'.traineddata')).is_file() for lang in ('rus','eng')):
             return str(Path(value))
     return None
+
+def embedded_tessdata_path(tessdata):
+    """Use a path Windows builds of the embedded Tesseract can open."""
+    path = os.fspath(tessdata)
+    if sys.platform != 'win32' or path.isascii():
+        return path
+
+    # The native OCR library uses narrow file APIs. A relative path works even
+    # when the project directory or Windows profile contains non-ASCII text.
+    try:
+        relative = os.path.relpath(path)
+        if relative.isascii():
+            return relative
+    except ValueError:
+        # Relative paths cannot cross Windows volumes.
+        pass
+
+    # Also support launching the CLI from another directory when the volume
+    # provides short names. GetShortPathNameW may return the unchanged path.
+    import ctypes
+    get_short_path = ctypes.WinDLL('kernel32', use_last_error=True).GetShortPathNameW
+    get_short_path.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    get_short_path.restype = ctypes.c_uint32
+    absolute = os.path.abspath(path)
+    size = get_short_path(absolute, None, 0)
+    if size:
+        short = ctypes.create_unicode_buffer(size)
+        length = get_short_path(absolute, short, size)
+        if 0 < length < size and short.value.isascii():
+            return short.value
+    return path
 
 def prepare_models():
     """Distribution includes the models; source-only checkout fetches pinned files once.

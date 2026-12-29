@@ -14,6 +14,8 @@ import numpy as np
 from PIL import Image
 import pymupdf
 
+from ocr_support import embedded_tessdata_path
+
 DPI = 250
 PIXEL_LIMIT = 18_000_000
 
@@ -101,7 +103,7 @@ def read_words_embedded(img, tessdata):
     rgb=img.convert("RGB")
     pix=pymupdf.Pixmap(pymupdf.csRGB,rgb.width,rgb.height,rgb.tobytes(),False)
     pix.set_dpi(DPI,DPI)
-    with pymupdf.open("pdf",pix.pdfocr_tobytes(language="rus+eng",tessdata=tessdata)) as doc:
+    with pymupdf.open("pdf",pix.pdfocr_tobytes(language="rus+eng",tessdata=embedded_tessdata_path(tessdata))) as doc:
         page=doc[0];sx=rgb.width/page.rect.width;sy=rgb.height/page.rect.height
         return [{"text":v[4],"box":[v[0]*sx,v[1]*sy,v[2]*sx,v[3]*sy],
                  "confidence":None,"backend":"PYMUPDF_TESSERACT"} for v in page.get_text("words") if v[4].strip()]
