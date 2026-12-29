@@ -1,10 +1,10 @@
-import csv, hashlib, json, re, secrets, subprocess, sys, threading, webbrowser
+import csv, hashlib, json, re, secrets, subprocess, sys, threading, time, webbrowser
 from urllib.parse import urlsplit, parse_qs
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT=Path(__file__).resolve().parent
 TOKEN=secrets.token_urlsafe(32)
-lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None}
+lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None,'mode':None,'airport':None,'phase':None,'started_at':None}
 def sources():return json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
 def ocr_status():
     from ocr_support import status
@@ -17,21 +17,22 @@ def run_document(action,args):
     except Exception as e:
         with lock:state.update(error=str(e),exit_code=1)
     finally:
-        with lock:state.update(running=False)
+        with lock:state.update(running=False,phase=None)
 def run(mode,airport=None):
     try:
         with (ROOT/'collector-ui.log').open('wb') as log:
             code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
             if code==0:
+                with lock:state.update(phase='COLLECTION' if mode in ('online','offline') else 'INDEXING')
                 script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
                 args=['--offline','--all-versions'] if mode=='history' else ['--offline'] if mode=='offline' else []
-                if mode=='offline' and airport:args+=['--airport',airport]
+                if mode in ('online','offline') and airport:args+=['--airport',airport]
                 code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
         with lock: state.update(exit_code=code)
     except Exception as e:
-        with lock: state.update(error=str(e))
+        with lock: state.update(error=str(e),exit_code=1)
     finally:
-        with lock: state.update(running=False)
+        with lock: state.update(running=False,phase=None)
 class Handler(BaseHTTPRequestHandler):
     def send(self,body,kind='application/json',status=200):
         if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False).encode()
@@ -43,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send((ROOT/'Calculator_preview.html').read_text(encoding='utf-8-sig').replace('__LOCAL_TOKEN__',TOKEN).encode('utf-8'),'text/html')
             except (OSError, UnicodeError) as e: return self.send({'error':str(e)},status=500)
         if self.path=='/api/status':
-            with lock: return self.send(dict(state))
+            with lock: return self.send({**state,'elapsed_seconds':int(time.monotonic()-state['started_at']) if state['running'] and state['started_at'] is not None else None})
         if self.path=='/api/results':
             with lock:
                 if state['running']: return self.send({'error':'running'},status=409)
@@ -117,16 +118,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:return self.send({'error':str(e)},status=400)
             with lock:
                 if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
-                state.update(running=True,exit_code=None,error=None,document_action=None)
+                state.update(running=True,exit_code=None,error=None,document_action=None,mode=path.rsplit('/',1)[1],airport=airport,phase='DOCUMENT',started_at=time.monotonic())
             threading.Thread(target=run_document,args=(path.rsplit('/',1)[1],args),daemon=True).start()
             return self.send({'started':True},status=202)
         if path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
         airport=parse_qs(urlsplit(self.path).query).get('airport',[None])[0]
-        if airport and (path!='/api/run/offline' or airport not in {s['id'] for s in sources()}):
+        if airport and (path not in ('/api/run/online','/api/run/offline') or airport not in {s['id'] for s in sources()}):
             return self.send({'error':'Неизвестный аэропорт или неверный режим'},status=400)
         with lock:
             if state['running']: return self.send({'error':'running'},status=409)
-            state.update(running=True,exit_code=None,error=None,document_action=None)
+            state.update(running=True,exit_code=None,error=None,document_action=None,mode=path.rsplit('/',1)[1],airport=airport,phase='TESTS',started_at=time.monotonic())
         threading.Thread(target=run,args=(path.rsplit('/',1)[1],airport),daemon=True).start(); self.send({'started':True},status=202)
 if __name__=='__main__':
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()

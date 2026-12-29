@@ -1,0 +1,53 @@
+/* Exercise the actual embedded UI functions with a small DOM and HTTP mock.
+   Layout and native browser interaction require a separate Windows test. */
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(path.join(__dirname,'Calculator_preview.html'),'utf8');
+const scripts=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
+const nodes=new Map();
+const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',innerHTML:'',disabled:false,prepend(){},click(){},addEventListener(){}});return nodes.get(id)};
+const document={getElementById:el,createElement:()=>el('new-div'),querySelector:()=>el('article'),querySelectorAll:()=>[]};
+let running=true,statusCalls=0,results=0,failOnce=true;const posts=[];
+const report={configured_sources:[{id:'VVO',name:'Владивосток',scope:'Test'},{id:'DME',name:'Домодедово',scope:'Test'}],sources:[{airport:'VVO',events:[{state:'UNCHANGED',url:'https://example.com/tariff.pdf',extraction_cache:'HIT'}],queue_remaining:0}],run_status:'PARTIAL',vvo_ocr_reviews:[]};
+const response=(body,status=200)=>({ok:status<300,status,json:async()=>body});
+const fetch=async url=>{
+  if(url==='/api/status'){
+    statusCalls++;
+    if(failOnce&&statusCalls===2){failOnce=false;return response({},503)}
+    const s={running,mode:'online',airport:'VVO',phase:'COLLECTION',elapsed_seconds:14,exit_code:running?null:3};
+    if(statusCalls%3===0)running=false;
+    return response(s);
+  }
+  if(url==='/api/results'){results++;assert(!running);return response({csv:'airport;label;rate;calculable\nVVO;fixture;100;False\n',report})}
+  if(url.startsWith('/api/run/')){posts.push(url);running=true;return response({started:true},202)}
+  throw Error('Unexpected request '+url);
+};
+const context=vm.createContext({document,location:{protocol:'http:'},fetch,URL,console,setTimeout:f=>setTimeout(f,1),alert:m=>{throw Error(m)}});
+const get=code=>vm.runInContext(code,context);
+(async()=>{
+  scripts.forEach(s=>get(s));
+  assert.equal(el('online').disabled,true);
+  await get('jobPoll');
+  assert.equal(results,1,'reload during running must retrieve only after job completion');
+  assert(statusCalls>=4,'transient status error should recover');
+  assert.equal(el('online').disabled,false);
+  el('airport').value='VVO';el('airport').onchange();
+  assert.match(el('online').textContent,/VVO/);
+  await el('online').onclick();
+  assert.equal(posts[0],'/api/run/online?airport=VVO');
+  get('tab=5;render()');
+  assert.match(el('view').innerHTML,/Кэш извлечения/);
+  assert.match(el('view').innerHTML,/Последний отчёт включает аэропорт/);
+  assert.match(el('view').innerHTML,/Последний отчёт не включает аэропорт/);
+  el('demo').onclick();
+  assert.match(el('foot').textContent,/DEMO/);
+  el('demo').onclick();
+  assert.equal(el('airport').value,'VVO');
+  assert.equal(get('tab'),5);
+  assert.match(el('foot').textContent,/Локальный каталог/);
+  await new Promise(r=>setTimeout(r,5));
+  const live=get('report');
+  await el('reportFile').onchange({target:{files:[{text:async()=>JSON.stringify({sources:[{airport:'DME',events:[]}]})}]}});
+  assert.equal(get('report'),live);
+  assert.match(el('view').innerHTML,/Импортированный отчёт/);
+  console.log('PASS: UI reload/poll retry, scoped ONLINE, source log, DEMO return, report separation (mock DOM/HTTP)');
+})().catch(e=>{console.error(e);process.exitCode=1});

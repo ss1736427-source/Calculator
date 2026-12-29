@@ -38,7 +38,9 @@
     "urls": [
       "https://business.dme.ru/company/group/ds/tehnicheskoe-obsluzhivanie-i-remont-dosmotrovogo-oborudovaniya/"
     ],
-    "scope": "Тест одного поставщика — транспортная безопасность; не весь аэропорт",
+    "scope": "Тест одного поставщика — транспортная безопасность; не весь аэропорт. Поиск документов по тарифным признакам.",
+    "require_tariff_document_signal": true,
+    "queue_policy": "DME_TARIFF_SIGNAL_V1",
     "discovery": true,
     "max_pages": 30
   },
