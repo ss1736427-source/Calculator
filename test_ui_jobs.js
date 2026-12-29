@@ -7,7 +7,7 @@ const nodes=new Map();
 const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',innerHTML:'',disabled:false,prepend(){},click(){},addEventListener(){}});return nodes.get(id)};
 const document={getElementById:el,createElement:()=>el('new-div'),querySelector:()=>el('article'),querySelectorAll:()=>[]};
 let running=true,statusCalls=0,results=0,failOnce=true;const posts=[];
-const report={configured_sources:[{id:'VVO',name:'Владивосток',scope:'Test'},{id:'DME',name:'Домодедово',scope:'Test'}],sources:[{airport:'VVO',events:[{state:'UNCHANGED',url:'https://example.com/tariff.pdf',extraction_cache:'HIT'}],queue_remaining:0}],run_status:'PARTIAL',vvo_ocr_reviews:[]};
+const report={configured_sources:[{id:'VVO',name:'Владивосток',scope:'Test'},{id:'DME',name:'Домодедово',scope:'Test'}],sources:[{airport:'VVO',events:[{state:'UNCHANGED',url:'https://example.com/tariff.pdf',extraction_cache:'HIT'},{state:'UNCHANGED',url:'https://example.com/training.pdf',sha256:'training',document_scope_review:{status:'OUT_OF_FLIGHT_SCOPE',label:'Учебный центр',document_number:'731'}}],queue_remaining:0}],run_status:'PARTIAL',vvo_ocr_reviews:[]};
 const response=(body,status=200)=>({ok:status<300,status,json:async()=>body});
 const fetch=async url=>{
   if(url==='/api/status'){
@@ -36,6 +36,8 @@ const get=code=>vm.runInContext(code,context);
   assert.equal(posts[0],'/api/run/online?airport=VVO');
   get('tab=5;render()');
   assert.match(el('view').innerHTML,/Кэш извлечения/);
+  assert.match(el('view').innerHTML,/Вне расчёта рейса<\/dt><dd>1<\/dd>/);
+  assert.match(el('view').innerHTML,/Вне расчёта рейса · Учебный центр · №731/);
   assert.match(el('view').innerHTML,/Последний отчёт включает аэропорт/);
   assert.match(el('view').innerHTML,/Последний отчёт не включает аэропорт/);
   el('demo').onclick();

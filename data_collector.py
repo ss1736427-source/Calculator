@@ -148,8 +148,15 @@ def collect(source,root,ocr=False,tessdata=None):
             if ext!='.html':
                 if digest in parsed:
                     event['duplicate_content']=True; events.append(event);save_json(journal,old);persist_queue();continue
-                items,issues,hit=online_parse(path,source,final_url,digest,folder,ocr,tessdata,signature)
-                event['extraction_cache']=hit
+                from archive_index import reviewed_document_scope
+                scope=reviewed_document_scope(source,digest,'SHA256_OK')
+                if scope:
+                    # Keep verified original and URL history, but do not parse training prices as flight tariffs.
+                    items,issues=[],[]
+                    event['document_scope_review']=scope
+                else:
+                    items,issues,hit=online_parse(path,source,final_url,digest,folder,ocr,tessdata,signature)
+                    event['extraction_cache']=hit
                 for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
                 parsed.add(digest); records.extend(items); event.update(candidates=len(items),issues=issues)
             else:
@@ -223,6 +230,10 @@ def _offline_one(task,signature=None):
     digest=entry['sha256']
     try:
         if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Saved document hash mismatch')
+        from archive_index import reviewed_document_scope
+        scope=reviewed_document_scope(source,digest,'SHA256_OK')
+        if scope:
+            return [],{'url':entry.get('final_url',url),'sha256':digest,'state':'LOCAL_REPLAY','format':path.suffix,'issues':[],'candidates':0,'document_scope_review':scope}
         if signature:
             items,issues,hit=online_parse(path,source,entry.get('final_url',url),digest,folder,ocr,tessdata,signature)
         else:
@@ -309,7 +320,7 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev5','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev6','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
     fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex
@@ -317,7 +328,7 @@ def main():
     print('Batch:',len(rows),'retained document rows:',len(merged))
     print('CATALOG:',catalog['rows'],'rows; publication BLOCKED')
     for x in results:
-        print(x['airport'], 'cache hits:',sum(e.get('extraction_cache')=='HIT' for e in x['events']),'documents:',sum(e.get('format')=='.pdf' for e in x['events']),'errors:',sum(e['state']=='ERROR' for e in x['events']),'candidates:',sum(e.get('candidates',0) for e in x['events']))
+        print(x['airport'], 'cache hits:',sum(e.get('extraction_cache')=='HIT' for e in x['events']),'documents:',sum(e.get('format')=='.pdf' for e in x['events']),'outside flight scope:',sum(bool(e.get('document_scope_review')) for e in x['events']),'errors:',sum(e['state']=='ERROR' for e in x['events']),'candidates:',sum(e.get('candidates',0) for e in x['events']))
     print('PUBLICATION BLOCKED; REVIEW candidates:',len(rows))
     print('RUN STATUS:',run_status)
     return 2 if not rows else 3 if run_status=='PARTIAL' else 0

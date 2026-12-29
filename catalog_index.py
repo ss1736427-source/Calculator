@@ -240,6 +240,7 @@ def reindex(root, sources=None):
     tmp=root/'archive_index.json.tmp';tmp.write_text(json.dumps(index,ensure_ascii=False,indent=2),encoding='utf-8');tmp.replace(root/'archive_index.json')
     latest={(v['airport'],v['sha256']) for v in index['versions'] if v['latest_for_url']}
     observed={(v['airport'],v['sha256']) for v in index['versions']}
+    outside_scope={(v['airport'],v['sha256']) for v in index['versions'] if v.get('document_scope_review')}
     integrity={(v['airport'],v['sha256']):v['integrity'] for v in index['versions']}
     online={(v['airport'],v['sha256']) for v in index['versions'] if v.get('acquisition')=='ONLINE'}
     manual={(v['airport'],v['sha256']) for v in index['versions'] if v.get('acquisition')=='MANUAL_IMPORT'}
@@ -249,9 +250,13 @@ def reindex(root, sources=None):
         key=(v['airport'],v['sha256'])
         if key not in provenance or priority[v['source_url_status']]<priority[provenance[key]['source_url_status']]:
             provenance[key]=v
-    cache={};out=[]
+    cache={};out=[];excluded_scope_rows=0
     for r in rows:
         key=(r.get('airport'),r.get('sha256'))
+        if key in outside_scope:
+            # Keep raw candidates.csv intact; only exclude these rows from the flight-tariff catalog.
+            excluded_scope_rows+=1
+            continue
         if key not in cache:
             first='';evidence_status='EVIDENCE_UNAVAILABLE'
             if key[0] in airports and re.fullmatch(r'[a-f0-9]{64}',key[1] or '') and integrity.get(key)=='SHA256_OK':
@@ -292,7 +297,7 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev4','rows':len(out),'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.8-dev6','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
             'series_basis':dict(Counter(r['series_basis'] for r in out)),

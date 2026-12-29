@@ -95,6 +95,32 @@
         "url": "https://aotv.aerovlad.ru/page78810796.html"
       }
     ],
+    "reviewed_document_scopes": {
+      "61f6985dd55f66d93d141cbd57029d5c56187d507ca09d227ab057a19a27cbfa": {
+        "kind": "TRAINING_SERVICES",
+        "document_number": "731",
+        "label": "Учебный центр · постоянные клиенты",
+        "effective_from": "2026-11-02",
+        "reviewed_pages": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "9c134395fee7157372cfe3921ce94a1e76ee85a896c0d87006ddeabae61c16a8": {
+        "kind": "TRAINING_SERVICES",
+        "document_number": "732",
+        "label": "Учебный центр · разовые клиенты",
+        "effective_from": "2026-11-02",
+        "reviewed_pages": [
+          1,
+          2,
+          3,
+          4
+        ]
+      }
+    },
     "queue_policy": "VVO_TARIFF_INDEX_20261229",
     "recover_saved_tariffs": true,
     "document_pattern": "прейскурант.*(?:аэропортов|наземн|орд)|тариф.*(?:аэропортов|наземн)"
