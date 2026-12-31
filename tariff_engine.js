@@ -77,6 +77,7 @@ function checkRow(r,q,editions){
   if(!r.catalog_id||!r.variant_id||!r.revision_series||!r.sha256)fail('CATALOG_REQUIRED');
   if(r.source_integrity!=='SHA256_OK'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('SOURCE_NOT_VERIFIED');
   if(r.evidence_status!=='EVIDENCE_MATCH'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('EVIDENCE_UNAVAILABLE');
+  if(r.row_evidence_status==='LEGACY_DOCUMENT_ONLY')review.push('ROW_EVIDENCE_LEGACY');
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
   if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
   const verified=verifiedVvo(r);

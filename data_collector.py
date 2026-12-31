@@ -98,7 +98,10 @@ def parse_document(path,source,url,digest,folder,ocr=False,tessdata=None):
         prior_count=max(prior.get('candidates',0),prior.get('retained_evidence_count',0))
     except (OSError,ValueError,TypeError):pass
     preserve=evidence_path.is_file() and (not items or len(items)<prior_count)
-    if not preserve:save_json(evidence_path,{'url':url,'sha256':digest,'pages':evidence})
+    if not preserve:
+        from row_evidence import bind_rows
+        manifest=bind_rows(items,evidence)
+        save_json(evidence_path,{'url':url,'sha256':digest,'pages':evidence,'row_manifest':manifest})
     save_json(diagnostic,{'sha256':digest,'candidates':len(items),'issues':issues,'processed_at':now(),
                          'retained_evidence_count':prior_count if preserve else len(items)})
     return items,issues
@@ -160,8 +163,7 @@ def collect(source,root,ocr=False,tessdata=None):
                 for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
                 parsed.add(digest); records.extend(items); event.update(candidates=len(items),issues=issues)
             else:
-                items,issues,evidence=extract(path,{'airport':source['id'],'url':final_url,'sha256':digest},ocr=ocr,tessdata=tessdata)
-                save_json(folder/(digest+'.evidence.json'),{'url':final_url,'sha256':digest,'pages':evidence})
+                items,issues=parse_document(path,source,final_url,digest,folder,ocr,tessdata)
                 if digest not in parsed:
                     for row in items:row['observed_at']=prior[-1].get('observed_at','UNKNOWN') if state=='UNCHANGED' else entry['observed_at']
                     records.extend(items); parsed.add(digest); event.update(candidates=len(items))
@@ -173,7 +175,7 @@ def collect(source,root,ocr=False,tessdata=None):
                 if source.get('discovery'):
                     discovered={u:score for u,score in scores.items() if u not in links}
                     queue.add_many(discovered);event['discovered_links']=len(discovered)
-                if not links and not items: event['issues'].extend(issues)
+                if items or not links: event['issues'].extend(issues)
             events.append(event)
         except Exception as e:
             events.append({'url':url,'state':'ERROR','observed_at':now(),'error':str(e)});queue.defer(url)
@@ -298,7 +300,7 @@ def merge_candidates(path, incoming, fields):
     temp.replace(path)
     return rows
 
-CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','ocr_backend','observed_at','archive_only']
+CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','ocr_backend','row_evidence_hash','observed_at','archive_only']
 
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args()
@@ -320,7 +322,7 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev8','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev9','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
     fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex

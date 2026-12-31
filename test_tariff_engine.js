@@ -60,4 +60,5 @@ test('invalid civil date rejected',()=>assert.ok(E.plan([seed],{...q,date:'2026-
 test('fractional rate change is not rounded away',()=>assert.equal(E.compare([{...seed,rate:'1.000'},{...newer,rate:'1.001'}])[0].delta,'0.001'));
 test('price conflict blocked rather than silently selected',()=>{const p=E.plan([{...seed,price_conflict:'True'}],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('PRICE_CONFLICT'))});
 test('unlinked manual document never eligible for quote or history',()=>{const r={...seed,acquisition:'MANUAL_IMPORT',source_url_status:'UNCONFIRMED',url:''};const p=E.plan([r],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('SOURCE_URL_UNKNOWN'));assert.equal(E.compare([r,newer]).length,0)});
+test('row binding failure blocks calculation and history',()=>{const bad={...seed,evidence_status:'EVIDENCE_ROW_MISMATCH',row_evidence_status:'ROW_MISMATCH'};assert.equal(E.plan([bad],q).groups[0].state,'BLOCKED');assert.equal(E.compare([bad,newer]).length,0)});
 console.log(tests+' engine tests PASS');

@@ -11,12 +11,13 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 from archive_index import build_index
+from row_evidence import read_manifest, row_status, row_hash
 
 UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
          'document_start','document_end','document_consumer','document_route','consumer_scope',
          'route_scope','terminal_hint','service_code','unit_code','effective_from','effective_to',
-         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page']
+         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page','row_evidence_status']
 
 def text(s):
     s=str(s or '')
@@ -219,7 +220,7 @@ def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
 
 def reindex(root, sources=None):
     root=Path(root)
-    rows=[]; fields=[]; seen=set()
+    rows=[]; fields=[]; seen={}; duplicate_conflicts=set()
     for name,historical in [('candidates.csv',False),('archive_candidates.csv',True)]:
         path=root/name
         if not path.is_file():continue
@@ -229,8 +230,12 @@ def reindex(root, sources=None):
             for r in reader:
                 r['archive_only']='True' if historical else 'False'
                 fingerprint=(r.get('airport'),r.get('sha256'),r.get('page'),r.get('table_bbox'),r.get('row'),r.get('item'))
-                if fingerprint in seen:continue
-                seen.add(fingerprint);rows.append(r)
+                if fingerprint in seen:
+                    prior=seen[fingerprint]
+                    if prior['archive_only']==r['archive_only'] and row_hash(prior)!=row_hash(r):
+                        duplicate_conflicts.add(fingerprint)
+                    continue
+                seen[fingerprint]=r;rows.append(r)
     if not fields:raise FileNotFoundError('candidates.csv or archive_candidates.csv missing')
     airports=sorted({r['airport'] for r in rows if re.fullmatch(r'[A-Z0-9]{3,4}',r.get('airport',''))})
     if sources is None:
@@ -258,24 +263,35 @@ def reindex(root, sources=None):
             excluded_scope_rows+=1
             continue
         if key not in cache:
-            first='';evidence_status='EVIDENCE_UNAVAILABLE'
+            first='';evidence_status='EVIDENCE_UNAVAILABLE';manifest_state='UNAVAILABLE';hashes=set()
             if key[0] in airports and re.fullmatch(r'[a-f0-9]{64}',key[1] or '') and integrity.get(key)=='SHA256_OK':
                 p=root/key[0]/(key[1]+'.evidence.json')
                 try:
                     d=json.loads(p.read_text(encoding='utf-8'))
-                    if d.get('sha256')==key[1] and d.get('pages'):
-                        first=d['pages'][0].get('text','');evidence_status='EVIDENCE_MATCH'
-                except (OSError,ValueError,TypeError):pass
-            meta=metadata(first,r)
-            sections=pass_sections(root/key[0]/(key[1]+'.pdf')) if evidence_status=='EVIDENCE_MATCH' and meta['document_family_hint']=='PASSES' else []
-            cache[key]=(meta,evidence_status,sections)
-        meta,evidence_status,sections=cache[key]
+                    if d.get('sha256')==key[1] and isinstance(d.get('pages'),list) and d['pages'] and isinstance(d['pages'][0],dict):
+                        first=str(d['pages'][0].get('text') or '');evidence_status='EVIDENCE_MATCH'
+                        manifest_state,hashes=read_manifest(d)
+                except (OSError,ValueError,TypeError,AttributeError,IndexError):pass
+            sections=pass_sections(root/key[0]/(key[1]+'.pdf')) if evidence_status=='EVIDENCE_MATCH' and metadata(first,{})['document_family_hint']=='PASSES' else []
+            cache[key]=(first,evidence_status,sections,manifest_state,hashes,{})
+        first,evidence_status,sections,manifest_state,hashes,metadata_cache=cache[key]
+        # Document hints are extraction fields: a changed first CSV row must not
+        # poison the date or recipient of every other row from this original.
+        hints=(r.get('document_effective_hint'),r.get('document_scope_hint'))
+        if hints not in metadata_cache:metadata_cache[hints]=metadata(first,r)
+        meta=metadata_cache[hints]
+        # Verify the original CSV fields before enrichment mutates the row.
+        r['row_evidence_status']=row_status(r,manifest_state,hashes)
+        if (r.get('airport'),r.get('sha256'),r.get('page'),r.get('table_bbox'),r.get('row'),r.get('item')) in duplicate_conflicts:
+            r['row_evidence_status']='DUPLICATE_ROW_CONFLICT'
+        if r['row_evidence_status'] in ('ROW_MISMATCH','EVIDENCE_CORRUPT','DUPLICATE_ROW_CONFLICT'):
+            evidence_status='EVIDENCE_ROW_MISMATCH'
         if sections:r.update(section_for(r,sections))
         if key in observed and key not in latest:r['archive_only']='True'
         r['acquisition']='ONLINE' if key in online else 'MANUAL_IMPORT' if key in manual else 'UNTRACKED'
         origin=provenance.get(key,{})
         r['source_url_status']=origin.get('source_url_status','UNCONFIRMED')
-        if origin and not r.get('url'):r['url']=origin.get('final_url') or origin.get('url') or ''
+        r['url']=origin.get('final_url') or origin.get('url') or ''
         r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
         out.append(enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status))
     # Same strict variant and effective start, differing amounts: never select automatically.
@@ -297,9 +313,10 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev8','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.8-dev9','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
+            'row_evidence_status':dict(Counter(r['row_evidence_status'] for r in out)),
             'series_basis':dict(Counter(r['series_basis'] for r in out)),
             'consumer_scope':dict(Counter(r['consumer_scope'] for r in out)),
             'route_scope':dict(Counter(r['route_scope'] for r in out)),
