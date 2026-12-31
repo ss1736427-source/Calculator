@@ -3,16 +3,19 @@ from urllib.parse import urlsplit, parse_qs
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT=Path(__file__).resolve().parent
+SOURCE_FILE='sources.json'
+OUTPUT_DIR='output'
+LOG_FILE='collector-ui.log'
 TOKEN=secrets.token_urlsafe(32)
 lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None,'mode':None,'airport':None,'phase':None,'started_at':None}
-def sources():return json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))
+def sources():return json.loads((ROOT/SOURCE_FILE).read_text(encoding='utf-8'))
 def ocr_status():
     from ocr_support import status
     return status()
 def run_document(action,args):
     try:
         from document_import import install_original,process_saved
-        result=(install_original if action=='import' else process_saved)(sources(),ROOT/'output',*args)
+        result=(install_original if action=='import' else process_saved)(sources(),ROOT/OUTPUT_DIR,*args)
         with lock:state.update(exit_code=0 if result.get('candidates',0) else 3,document_action=result)
     except Exception as e:
         with lock:state.update(error=str(e),exit_code=1)
@@ -20,13 +23,14 @@ def run_document(action,args):
         with lock:state.update(running=False,phase=None)
 def run(mode,airport=None):
     try:
-        with (ROOT/'collector-ui.log').open('wb') as log:
+        with (ROOT/LOG_FILE).open('wb') as log:
             code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
             if code==0:
                 with lock:state.update(phase='COLLECTION' if mode in ('online','offline') else 'INDEXING')
                 script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
                 args=['--offline','--all-versions'] if mode=='history' else ['--offline'] if mode=='offline' else []
                 if mode in ('online','offline') and airport:args+=['--airport',airport]
+                if SOURCE_FILE!='sources.json':args+=['--sources',str(ROOT/SOURCE_FILE),'--output',str(ROOT/OUTPUT_DIR)]
                 code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
         with lock: state.update(exit_code=code)
     except Exception as e:
@@ -49,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if state['running']: return self.send({'error':'running'},status=409)
                 try:
-                    folder=ROOT/'output'; catalog=folder/'catalog.csv'; current=folder/'candidates.csv'
+                    folder=ROOT/OUTPUT_DIR; catalog=folder/'catalog.csv'; current=folder/'candidates.csv'
                     report_file=folder/'report.json'; rpt=json.loads(report_file.read_text(encoding='utf-8-sig')) if report_file.is_file() else {}
                     latest_inputs=[p.stat().st_mtime_ns for p in (current,folder/'archive_candidates.csv') if p.is_file()]
                     fresh=catalog.is_file() and all(catalog.stat().st_mtime_ns>=t for t in latest_inputs)
@@ -72,9 +76,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from archive_index import saved_path
                 q=parse_qs(urlsplit(self.path).query);airport=q['airport'][0];digest=q['sha'][0]
-                configured={s['id'] for s in json.loads((ROOT/'sources.json').read_text(encoding='utf-8'))}
+                configured={s['id'] for s in json.loads((ROOT/SOURCE_FILE).read_text(encoding='utf-8'))}
                 if airport not in configured or not re.fullmatch(r'[a-f0-9]{64}',digest):raise ValueError('Invalid original')
-                folder=ROOT/'output'/airport
+                folder=ROOT/OUTPUT_DIR/airport
                 histories=json.loads((folder/'versions.json').read_text(encoding='utf-8'))
                 entry=next(e for h in histories.values() for e in h if e.get('sha256')==digest)
                 path=saved_path(folder,entry); body=path.read_bytes()
@@ -95,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
                 request=json.loads(self.rfile.read(length))
                 with lock:
                     if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
-                    save_review(ROOT/'output',request)
+                    save_review(ROOT/OUTPUT_DIR,request)
                 return self.send({'saved':True})
             except (OSError,ValueError,TypeError) as e:
                 return self.send({'error':str(e)},status=400)
@@ -130,4 +134,6 @@ class Handler(BaseHTTPRequestHandler):
             state.update(running=True,exit_code=None,error=None,document_action=None,mode=path.rsplit('/',1)[1],airport=airport,phase='TESTS',started_at=time.monotonic())
         threading.Thread(target=run,args=(path.rsplit('/',1)[1],airport),daemon=True).start(); self.send({'started':True},status=202)
 if __name__=='__main__':
+    if '--international' in sys.argv:
+        SOURCE_FILE='sources_international.json';OUTPUT_DIR='output_international';LOG_FILE='collector-international.log'
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()

@@ -61,4 +61,13 @@ test('fractional rate change is not rounded away',()=>assert.equal(E.compare([{.
 test('price conflict blocked rather than silently selected',()=>{const p=E.plan([{...seed,price_conflict:'True'}],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('PRICE_CONFLICT'))});
 test('unlinked manual document never eligible for quote or history',()=>{const r={...seed,acquisition:'MANUAL_IMPORT',source_url_status:'UNCONFIRMED',url:''};const p=E.plan([r],q).groups[0];assert.equal(p.state,'BLOCKED');assert.ok(p.rejected[0].reasons.includes('SOURCE_URL_UNKNOWN'));assert.equal(E.compare([r,newer]).length,0)});
 test('row binding failure blocks calculation and history',()=>{const bad={...seed,evidence_status:'EVIDENCE_ROW_MISMATCH',row_evidence_status:'ROW_MISMATCH'};assert.equal(E.plan([bad],q).groups[0].state,'BLOCKED');assert.equal(E.compare([bad,newer]).length,0)});
+test('international observations cannot enter a test quote or price history',()=>{
+  for (const extraction_method of ['INTL_HTML','INTL_PDF','INTL_TABLE']){
+    const row={...seed,extraction_method};
+    const g=E.plan([row],q).groups[0];
+    assert.equal(g.state,'BLOCKED');
+    assert(g.rejected[0].reasons.includes('INTL_REVIEW'));
+    assert.equal(E.compare([row,newer]).length,0);
+  }
+});
 console.log(tests+' engine tests PASS');

@@ -313,7 +313,7 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev9','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.8-dev10','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
             'row_evidence_status':dict(Counter(r['row_evidence_status'] for r in out)),
@@ -326,4 +326,7 @@ def reindex(root, sources=None):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=Path(__file__).resolve().parent/'output')
-    print(json.dumps(reindex(p.parse_args().output),ensure_ascii=False,indent=2))
+    p.add_argument('--sources',type=Path)
+    args=p.parse_args()
+    configured=json.loads(args.sources.read_text(encoding='utf-8')) if args.sources else None
+    print(json.dumps(reindex(args.output,configured),ensure_ascii=False,indent=2))

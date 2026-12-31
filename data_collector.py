@@ -88,7 +88,12 @@ def is_tariff_url(source,url):
     prefix=source.get('tariff_path_prefix')
     return not prefix or urlsplit(url).path.lower().startswith(prefix.lower())
 def parse_document(path,source,url,digest,folder,ocr=False,tessdata=None):
-    items,issues,evidence=(extract_pdf if path.suffix=='.pdf' else extract)(path,{'airport':source['id'],'url':url,'sha256':digest},ocr=ocr,tessdata=tessdata)
+    meta={'airport':source['id'],'url':url,'sha256':digest}
+    if source.get('international_profile') and path.suffix in ('.html','.pdf'):
+        from international_tariffs import extract_profile
+        items,issues,evidence=extract_profile(path,meta)
+    else:
+        items,issues,evidence=(extract_pdf if path.suffix=='.pdf' else extract)(path,meta,ocr=ocr,tessdata=tessdata)
     evidence_path=folder/(digest+'.evidence.json');diagnostic=folder/(digest+'.extraction.json')
     # A weaker replay (e.g. OCR languages no longer available) cannot destroy
     # the material supporting retained candidates from the same immutable original.
@@ -106,6 +111,7 @@ def parse_document(path,source,url,digest,folder,ocr=False,tessdata=None):
                          'retained_evidence_count':prior_count if preserve else len(items)})
     return items,issues
 def online_parse(path,source,url,digest,folder,ocr,tessdata,signature):
+    if signature and source.get('international_profile'):signature+=':intl-v1'
     cached=extraction_cache.load(folder,source['id'],digest,signature,path)
     if cached is not None:
         items,issues=cached
@@ -123,12 +129,13 @@ def collect(source,root,ocr=False,tessdata=None):
     if policy and queue_state.get('policy')!=policy:
         # Keep attempt history, discard the obsolete broad-discovery pending queue.
         queue_state={'attempts':queue_state.get('attempts',{})}
+    if source.get('direct_only'):queue_state={'attempts':queue_state.get('attempts',{})}
     queue=DiscoveryQueue(queue_state,allowed,source['hosts'],normalize_url,source['urls'])
     def persist_queue():
         save_json(queue_file,{**queue.state(),'policy':policy})
     events=[]; records=[]; parsed=set(); failed_downloads=[]
     signature=extraction_cache.fingerprint(ocr,tessdata)
-    if source.get('discovery'):
+    if source.get('discovery') and not source.get('direct_only'):
         for host in source['hosts']:queue.add('https://'+host+'/',55)
     budget=source.get('max_pages',15)
     if not isinstance(budget,int) or not 1<=budget<=100: raise ValueError('max_pages must be 1..100')
@@ -171,11 +178,11 @@ def collect(source,root,ocr=False,tessdata=None):
                 scores=ranked_links(html,final_url,source['hosts'],allowed,normalize_url,EXTS-{'.html','.htm'},source.get('tariff_path_prefix'),source.get('document_pattern'),source.get('require_tariff_document_signal',False))
                 relevant={u:score for u,score in scores.items() if u in links and is_tariff_url(source,u)}
                 event['pdf_links']=len(links);event['tariff_links']=len(relevant);event['excluded_supplementary_links']=len(links)-len(relevant)
-                queue.add_many(relevant)
-                if source.get('discovery'):
+                if not source.get('direct_only'):queue.add_many(relevant)
+                if source.get('discovery') and not source.get('direct_only'):
                     discovered={u:score for u,score in scores.items() if u not in links}
                     queue.add_many(discovered);event['discovered_links']=len(discovered)
-                if items or not links: event['issues'].extend(issues)
+                if items or not links or source.get('direct_only'): event['issues'].extend(issues)
             events.append(event)
         except Exception as e:
             events.append({'url':url,'state':'ERROR','observed_at':now(),'error':str(e)});queue.defer(url)
@@ -186,14 +193,28 @@ def collect(source,root,ocr=False,tessdata=None):
     # only a hash-verified saved document from that exact URL, if available.
     from archive_index import saved_path
     for url in failed_downloads:
-        if not old.get(url):continue
-        entry=old[url][-1];digest=entry['sha256']
-        if digest in parsed or entry.get('format') in ('.html','.htm') or not is_tariff_url(source,url):continue
+        fallback='ONLINE_FAILED_USE_SAVED_ORIGINAL'
+        if old.get(url):
+            entry=old[url][-1]
+        elif source.get('international_profile') and url in source['urls']:
+            # Only one unambiguous declared copy. Never choose between
+            # competing uploads by file date or infer a missing origin.
+            matches=[versions[-1] for key,versions in old.items()
+                     if key.startswith('manual:') and versions
+                     and versions[-1].get('acquisition')=='MANUAL_IMPORT'
+                     and versions[-1].get('source_url_status')=='DECLARED'
+                     and versions[-1].get('final_url')==url]
+            if len(matches)!=1:continue
+            entry=matches[0]
+            fallback='ONLINE_FAILED_USE_MANUAL_ORIGINAL'
+        else:continue
+        digest=entry['sha256']
+        if digest in parsed or (entry.get('format') in ('.html','.htm') and not source.get('international_profile')) or not is_tariff_url(source,url):continue
         try:
             path=saved_path(folder,entry)
         except (ValueError,OSError):continue
         items,event=_offline_one((path,source,url,entry,folder,ocr,tessdata),signature)
-        records.extend(items);events.append({**event,'fallback':'ONLINE_FAILED_USE_SAVED_ORIGINAL'})
+        records.extend(items);events.append({**event,'fallback':fallback,'acquisition':entry.get('acquisition','ONLINE')})
         parsed.add(digest)
     # VVO rotates file UUIDs even when the displayed document name is
     # unchanged. For failed document URLs, try exact decoded filename matches
@@ -322,7 +343,7 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev9','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev10','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
     fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex

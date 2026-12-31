@@ -3,3 +3,5 @@ __pycache__/
 output/
 tessdata/*.traineddata
 tessdata/*.tmp
+output_international/
+collector-international.log

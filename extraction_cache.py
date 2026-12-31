@@ -8,8 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SOURCES = ('extraction_cache.py', 'data_collector.py', 'document_router.py',
            'tariff_parser.py', 'scan_table.py', 'scan_digits.py', 'ocr_support.py',
-           'row_evidence.py', 'tariff_normalizer.py')
-STABLE_ISSUES = {'NO_SUPPORTED_TARIFF_TABLE_OR_APPENDIX', 'NO_TARIFF_ROWS',
+           'row_evidence.py', 'tariff_normalizer.py', 'international_tariffs.py')
+STABLE_ISSUES = {'INTL_SCOPE_REVIEW', 'NO_SUPPORTED_TARIFF_TABLE_OR_APPENDIX', 'NO_TARIFF_ROWS',
                  'OCR_GRID_REVIEW_REQUIRED', 'OCR_NO_SUPPORTED_TARIFF_GRID',
                  'OCR_NO_TARIFF_ROWS'}
 

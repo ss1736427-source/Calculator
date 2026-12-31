@@ -1,0 +1,122 @@
+[
+  {
+    "id": "SKL",
+    "name": "Скай",
+    "scope": "Великобритания · посадка, стоянка · HTML",
+    "urls": [
+      "https://www.highland.gov.uk/airfields-flying/isle-skye-airfield/3"
+    ],
+    "hosts": [
+      "www.highland.gov.uk"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "GUL",
+    "name": "Гоулберн",
+    "scope": "Австралия · два варианта GST · HTML",
+    "urls": [
+      "https://www.goulburnairport.com.au/"
+    ],
+    "hosts": [
+      "www.goulburnairport.com.au"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "TRG",
+    "name": "Тауранга",
+    "scope": "Новая Зеландия · посадка и пассажиры · HTML",
+    "urls": [
+      "https://www.tauranga.govt.nz/council/fees-and-charges/airport-fees"
+    ],
+    "hosts": [
+      "www.tauranga.govt.nz"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "OAM",
+    "name": "Оамару",
+    "scope": "Новая Зеландия · весовые категории · HTML",
+    "urls": [
+      "https://www.waitaki.govt.nz/Council/Council-Property/Oamaru-Airport/Landing-fees"
+    ],
+    "hosts": [
+      "www.waitaki.govt.nz"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "TIU",
+    "name": "Тимару",
+    "scope": "Новая Зеландия · с терминалом и без · HTML",
+    "urls": [
+      "https://www.timaru.govt.nz/council/publications/fees-and-charges/airport"
+    ],
+    "hosts": [
+      "www.timaru.govt.nz"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "TLL",
+    "name": "Таллин",
+    "scope": "Эстония · раздел Таллина в общем прейскуранте · PDF",
+    "urls": [
+      "https://airport.ee/wp-content/uploads/2026/01/AS-Tallinna-Lennujaam-Conditions-of-Use-01.01.2026.v1.pdf"
+    ],
+    "hosts": [
+      "airport.ee"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "TRN",
+    "name": "Турин",
+    "scope": "Италия · пассажиры, взлёт и посадка по годам · PDF",
+    "urls": [
+      "https://www.aeroportoditorino.it/diritti-e-tariffe/2026/sagat-spa---charges-2026-2027-eng.pdf"
+    ],
+    "hosts": [
+      "www.aeroportoditorino.it"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  },
+  {
+    "id": "MEB",
+    "name": "Эссендон-Филдс",
+    "scope": "Австралия · посадочные сборы и минимумы · PDF",
+    "urls": [
+      "https://ef.com.au/wp-content/uploads/Essendon-Fields-Aerodrome-Charges_FY27.pdf"
+    ],
+    "hosts": [
+      "ef.com.au"
+    ],
+    "max_pages": 1,
+    "discovery": false,
+    "direct_only": true,
+    "international_profile": true
+  }
+]

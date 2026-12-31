@@ -1,5 +1,6 @@
 """Conservative multi-format table extraction; never promotes REVIEW records."""
 import csv, io, json, zipfile, re
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from html.parser import HTMLParser
@@ -12,6 +13,7 @@ def decode(data):
         except UnicodeError:pass
     raise ValueError('Unknown encoding')
 def detect(data,url='',mime=''):
+    mime=mime.split(';',1)[0].strip().lower()
     if data.startswith(b'%PDF-'):return '.pdf'
     if data.startswith(b'PK\x03\x04'):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
@@ -45,6 +47,17 @@ class Tables(HTMLParser):
         elif t=='tr' and self.row is not None:self.table.append(self.row);self.row=None
         elif t=='table' and self.table is not None:self.tables.append(self.table);self.table=None
 
+def _flat_object(pairs):
+    obj=dict(pairs)
+    if len(obj)!=len(pairs):raise ValueError('Duplicate JSON keys')
+    return obj
+
+def _excel_text(value):
+    if value is None:return ''
+    if isinstance(value,datetime) and not any((value.hour,value.minute,value.second,value.microsecond)):
+        return value.date().isoformat()
+    return str(value)
+
 def tables(data,ext):
     if ext=='.html':
         p=Tables();p.feed(decode(data));
@@ -55,7 +68,7 @@ def tables(data,ext):
     if ext=='.xlsx':
         import openpyxl
         w=openpyxl.load_workbook(io.BytesIO(data),read_only=True,data_only=False)
-        try:return [[[str(c) if c is not None else '' for c in r] for r in s.values] for s in w]
+        try:return [[[_excel_text(c) for c in r] for r in s.values] for s in w]
         finally:w.close()
     if ext=='.xls':
         import xlrd
@@ -69,13 +82,20 @@ def tables(data,ext):
         from odf.teletype import extractText
         d=load(io.BytesIO(data));return [[[extractText(c) for c in r.getElementsByType(TableCell)] for r in t.getElementsByType(TableRow)] for t in d.getElementsByType(Table)]
     if ext=='.json':
-        obj=json.loads(decode(data));obj=obj.get('tariffs',obj.get('rows')) if isinstance(obj,dict) else obj
+        obj=json.loads(decode(data),object_pairs_hook=_flat_object,parse_float=str);obj=obj.get('tariffs',obj.get('rows')) if isinstance(obj,dict) else obj
         if not isinstance(obj,list) or not obj or not all(isinstance(x,dict) for x in obj):raise ValueError('JSON schema requires mapping')
-        keys=list(obj[0]);return [[keys]+[[str(x.get(k,'')) for k in keys] for x in obj]]
+        keys=list(obj[0])
+        if any(set(row)!=set(keys) or any(isinstance(v,(list,dict)) for v in row.values()) for row in obj):
+            raise ValueError('JSON rows require consistent flat keys')
+        return [[keys]+[['' if x[k] is None else str(x[k]) for k in keys] for x in obj]]
     if ext=='.xml':
         root=ElementTree.fromstring(data);rows=list(root)
         if not rows or not all(len(r) and all(len(c)==0 for c in r) for r in rows):raise ValueError('XML schema requires mapping')
-        keys=[c.tag for c in rows[0]];return [[keys]+[[r.findtext(k,'') for k in keys] for r in rows]]
+        keys=[c.tag for c in rows[0]]
+        if (len(set(keys))!=len(keys) or any(r.tag!=rows[0].tag or len(r)!=len(keys) or
+                {c.tag for c in r}!=set(keys) or r.attrib or any(c.attrib for c in r) for r in rows)):
+            raise ValueError('XML rows require consistent flat elements')
+        return [[keys]+[[r.findtext(k,'') for k in keys] for r in rows]]
     raise ValueError('Format requires additional adapter: '+ext)
 def extract(path,meta,ocr=False,tessdata=None):
     if path.suffix=='.pdf':return extract_pdf(path,meta,ocr=ocr,tessdata=tessdata)
@@ -84,7 +104,13 @@ def extract(path,meta,ocr=False,tessdata=None):
         if path.suffix in ('.xlsx','.docx','.ods','.odt','.zip'):
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 if sum(i.file_size for i in z.infolist())>100_000_000 or len(z.infolist())>2000:raise ValueError('Archive limit exceeded')
+        from international_tariffs import english_table
+        issues=[]
         for i,t in enumerate(tables(data,path.suffix),1):
-            out.extend(extract_rows(t,meta,i,[]));evidence.append({'table':i,'rows':t})
-        return out,([] if out else [{'issue':'NO_RECOGNIZED_TARIFF_TABLE'}]),evidence
+            found=extract_rows(t,meta,i,[])
+            if not found:found=english_table(t,meta,i,issues)
+            out.extend(found)
+            evidence.append({'table':i,'rows':t})
+        if not out:issues.append({'issue':'NO_RECOGNIZED_TARIFF_TABLE'})
+        return out,issues,evidence
     except Exception as e:return [],[{'issue':'FORMAT_REVIEW','detail':str(e)}],[]

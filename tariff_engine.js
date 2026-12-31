@@ -78,6 +78,7 @@ function checkRow(r,q,editions){
   if(r.source_integrity!=='SHA256_OK'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('SOURCE_NOT_VERIFIED');
   if(r.evidence_status!=='EVIDENCE_MATCH'&&!(q.demo===true&&r.source_integrity==='DEMO'))fail('EVIDENCE_UNAVAILABLE');
   if(r.row_evidence_status==='LEGACY_DOCUMENT_ONLY')review.push('ROW_EVIDENCE_LEGACY');
+  if(String(r.extraction_method||'').startsWith('INTL_'))fail('INTL_REVIEW');
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
   if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
   const verified=verifiedVvo(r);
@@ -184,7 +185,7 @@ function exactDelta(x,y){
 function compare(rows){
   const groups=new Map();
   for(const r of rows){
-    if((r.acquisition==='MANUAL_IMPORT'&&r.source_url_status==='UNCONFIRMED')||r.series_basis!=='EXPLICIT_CONTEXT'||!r.variant_id||r.source_integrity!=='SHA256_OK'||r.evidence_status!=='EVIDENCE_MATCH'||r.extraction_method==='OCR_GRID'||r.role==='INCLUDED_COMPONENT'||r.rate_kind!=='NUMERIC'||!validDate(r.effective_from)||!validDate(r.document_start)||!decimal(r.rate)||String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))continue;
+    if(String(r.extraction_method||'').startsWith('INTL_')||(r.acquisition==='MANUAL_IMPORT'&&r.source_url_status==='UNCONFIRMED')||r.series_basis!=='EXPLICIT_CONTEXT'||!r.variant_id||r.source_integrity!=='SHA256_OK'||r.evidence_status!=='EVIDENCE_MATCH'||r.extraction_method==='OCR_GRID'||r.role==='INCLUDED_COMPONENT'||r.rate_kind!=='NUMERIC'||!validDate(r.effective_from)||!validDate(r.document_start)||!decimal(r.rate)||String(r.catalog_issue||'').includes('SCOPE_OR_DATE_CONFLICT'))continue;
     if(!groups.has(r.variant_id))groups.set(r.variant_id,[]);
     groups.get(r.variant_id).push(r);
   }
