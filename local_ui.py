@@ -12,10 +12,38 @@ def sources():return json.loads((ROOT/SOURCE_FILE).read_text(encoding='utf-8'))
 def ocr_status():
     from ocr_support import status
     return status()
+pdf_lock=threading.Lock()
+
+def label_image(folder, digest, body, page, row, field="label"):
+    """Render a recorded service or unit cell only. Coordinates come from the bound
+    evidence, never from query-supplied rectangles or uploaded CSV fields."""
+    import math
+    import pymupdf
+    from row_evidence import read_manifest
+    ev=json.loads((folder/(digest+'.evidence.json')).read_text(encoding='utf-8'))
+    if (page<1 or row<1 or ev.get('sha256')!=digest or read_manifest(ev)[0]!='BOUND'):
+        raise ValueError('Missing OCR evidence')
+    data=next(p for p in ev['pages'] if p.get('page')==page and p.get('method')=='OCR_REVIEW')
+    if field not in ('label','unit'):
+        raise ValueError('Unknown cell')
+    box=data['rows'][row-1]['cells'][1 if field=='label' else 2]['bbox']
+    if len(box)!=4 or not all(math.isfinite(x) for x in box):
+        raise ValueError('Invalid cell')
+    with pdf_lock, pymupdf.open(stream=body,filetype='pdf') as doc:
+        src=doc[page-1]
+        rect=pymupdf.Rect(box)&src.rect
+        if rect.width<5 or rect.height<2:
+            raise ValueError('Empty OCR crop')
+        scale=min(4,1850/rect.width,800/rect.height)
+        return src.get_pixmap(matrix=pymupdf.Matrix(scale,scale),clip=rect,
+                              colorspace=pymupdf.csGRAY,alpha=False).tobytes('png')
+
+
 def run_document(action,args):
     try:
         from document_import import install_original,process_saved
-        result=(install_original if action=='import' else process_saved)(sources(),ROOT/OUTPUT_DIR,*args)
+        with pdf_lock:
+            result=(install_original if action=='import' else process_saved)(sources(),ROOT/OUTPUT_DIR,*args)
         with lock:state.update(exit_code=0 if result.get('candidates',0) else 3,document_action=result)
     except Exception as e:
         with lock:state.update(error=str(e),exit_code=1)
@@ -71,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
                     rpt['vvo_ocr_reviews']=review_state(folder,contents) if fresh else []
                     return self.send({'csv':contents,'report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
-        if urlsplit(self.path).path=='/api/original':
+        if urlsplit(self.path).path in ('/api/original','/api/label.png'):
             # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
             try:
                 from archive_index import saved_path
@@ -83,10 +111,21 @@ class Handler(BaseHTTPRequestHandler):
                 entry=next(e for h in histories.values() for e in h if e.get('sha256')==digest)
                 path=saved_path(folder,entry); body=path.read_bytes()
                 if hashlib.sha256(body).hexdigest()!=digest:raise ValueError('Original hash mismatch')
+                if urlsplit(self.path).path=='/api/label.png':
+                    if path.suffix.lower()!='.pdf':raise ValueError('Not a PDF')
+                    body=label_image(folder,digest,body,int(q['page'][0]),int(q['row'][0]),q.get('field',['label'])[0])
+                    self.send_response(200)
+                    self.send_header('Content-Type','image/png')
+                    self.send_header('Content-Length',str(len(body)))
+                    self.send_header('Cross-Origin-Resource-Policy','same-origin')
+                    self.send_header('Cache-Control','no-store')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(200);self.send_header('Content-Type','application/octet-stream')
                 self.send_header('Content-Disposition',f'attachment; filename="{path.name}"')
                 self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body);return
-            except (OSError,ValueError,KeyError,StopIteration):return self.send({'error':'Original not available or integrity error'},status=404)
+            except (OSError,ValueError,KeyError,IndexError,TypeError,RuntimeError,StopIteration):return self.send({'error':'Original not available or integrity error'},status=404)
         self.send({},status=404)
     def do_POST(self):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)

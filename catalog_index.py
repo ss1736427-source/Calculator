@@ -17,7 +17,7 @@ UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
          'document_start','document_end','document_consumer','document_route','consumer_scope',
          'route_scope','terminal_hint','service_code','unit_code','effective_from','effective_to',
-         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page','row_evidence_status','reading_method','reread_fields','note_page']
+         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page','row_evidence_status','reading_method','reread_fields','note_page','label_status']
 
 def text(s):
     s=str(s or '')
@@ -320,7 +320,8 @@ def reindex(root, sources=None):
                                 for c in audit.get('corrections',[]):
                                     corrections.setdefault(str(c['row']),[]).append(str(c['column']))
                                 notes={str(m['row']):m for m in audit.get('markers',[]) if 'note_page' in m}
-                                audits[point]=(page.get('reading',{}).get('method',''),corrections,notes)
+                                labels={str(m['row']):m['status'] for m in audit.get('labels',[])}
+                                audits[point]=(page.get('reading',{}).get('method',''),corrections,notes,labels)
                 except (OSError,ValueError,TypeError,AttributeError,IndexError):pass
             sections=pass_sections(root/key[0]/(key[1]+'.pdf')) if evidence_status=='EVIDENCE_MATCH' and metadata(first,{})['document_family_hint']=='PASSES' else []
             cache[key]=(first,evidence_status,sections,manifest_state,hashes,{})
@@ -345,7 +346,9 @@ def reindex(root, sources=None):
         r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
         item=enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status)
         if r['row_evidence_status']=='ROW_MATCH':
-            method,corrections,notes=audits.get((key,str(r['page'])),('',{},{}))
+            method,corrections,notes,labels=audits.get((key,str(r['page'])),('',{},{},{}))
+            if r.get('extraction_method')=='OCR_GRID':
+                item['label_status']=labels.get(str(r['row']),'UNCHECKED')
             fields_read=corrections.get(str(r['row']),[])
             item.update(reading_method=method or ('OCR_RETRY' if fields_read else ''),
                         reread_fields=','.join(fields_read))
@@ -382,7 +385,7 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.9-dev1','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.9-dev2','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
             'reading_methods':dict(Counter(r['reading_method'] for r in out if r.get('reading_method'))),
             'bounded_by_note':sum(bool(r.get('note_page')) for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),

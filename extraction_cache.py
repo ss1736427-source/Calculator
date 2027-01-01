@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = ('extraction_cache.py', 'data_collector.py', 'document_router.py',
-           'tariff_parser.py', 'scan_table.py', 'scan_digits.py', 'adaptive_scan.py', 'adaptive_tables.py', 'ocr_support.py',
+           'tariff_parser.py', 'scan_table.py', 'scan_digits.py', 'adaptive_scan.py', 'scan_labels.py', 'adaptive_tables.py', 'ocr_support.py',
            'row_evidence.py', 'tariff_normalizer.py', 'international_tariffs.py')
 STABLE_ISSUES = {'INTL_SCOPE_REVIEW', 'NO_SUPPORTED_TARIFF_TABLE_OR_APPENDIX', 'NO_TARIFF_ROWS',
                  'OCR_GRID_REVIEW_REQUIRED', 'OCR_NO_SUPPORTED_TARIFF_GRID',

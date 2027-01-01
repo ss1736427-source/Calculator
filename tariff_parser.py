@@ -168,4 +168,7 @@ def extract_pdf(path,meta,ocr=False,tessdata=None):
     if any(p.get('adaptive_read',{}).get('markers') for p in evidence):
         from adaptive_scan import attach_periods
         attach_periods(records,evidence)
+    if any(p.get('adaptive_read',{}).get('labels') for p in evidence):
+        from scan_labels import bind_references
+        bind_references(records,evidence)
     return records,issues,evidence

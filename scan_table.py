@@ -98,14 +98,18 @@ def read_words_external(img, tessdata, exe):
     return words
 
 
-def read_words_embedded(img, tessdata):
+def read_words_embedded(img, tessdata, language="rus+eng"):
     """Use MuPDF's compiled-in Tesseract, not a separately installed executable.
     RGB is required; the OCR PDF text boxes do not expose confidence values.
     """
     rgb=img.convert("RGB")
     pix=pymupdf.Pixmap(pymupdf.csRGB,rgb.width,rgb.height,rgb.tobytes(),False)
     pix.set_dpi(DPI,DPI)
-    with pymupdf.open("pdf",pix.pdfocr_tobytes(language="rus+eng",tessdata=embedded_tessdata_path(tessdata))) as doc:
+    try:
+        data=pix.pdfocr_tobytes(language=language,tessdata=embedded_tessdata_path(tessdata))
+    except pymupdf.mupdf.FzErrorBase as exc:
+        raise RuntimeError(str(exc)) from exc
+    with pymupdf.open("pdf",data) as doc:
         page=doc[0];sx=rgb.width/page.rect.width;sy=rgb.height/page.rect.height
         return [{"text":v[4],"box":[v[0]*sx,v[1]*sy,v[2]*sx,v[3]*sy],
                  "confidence":None,"backend":"PYMUPDF_TESSERACT"} for v in page.get_text("words") if v[4].strip()]
@@ -277,6 +281,39 @@ def vvo_header(row, ordinal=None):
            else 'UNKNOWN')
     return dict(n=1,u=2,v=4,vat=vat,currency=currency(rate),cur=None,date=3,
                 note=None,conditions=None,width=5)
+
+
+def bilingual_header(row, cell, xs, image, tessdata):
+    """Read the date and unit headings from this page only. Reject conflicts."""
+    from scan_labels import column_read, view_for
+    from tariff_parser import currency
+    if (len(row)!=6 or 'service' not in row[1].lower() or 'наименован' not in row[1].lower()
+            or currency(row[3])!='USD' or 'стоимость' not in row[3].lower()):
+        return None
+    if re.search(r'включая\s+ндс|с\s+ндс|vat\s+included',row[3],re.I):
+        return None
+    titles=row.copy()
+    if 'действия' not in row[4].lower() or 'измерен' not in row[2].lower():
+        cuts={j:view_for(image,xs,cell,j) for j in (2,4)}
+        if not all(cuts.values()):
+            return None
+        first=column_read(cuts,tessdata,'rus')
+        other=column_read(cuts,tessdata,'rus+eng',1.22,183)
+        reads=[first,other]
+        for j,cue in [(2,'единица измерения'),(4,'дата начала действия')]:
+            if cue in row[j].lower():
+                continue
+            hits=[r[j] for r in reads if cue in r.get(j,'').lower()]
+            if len(hits)<2 and len(reads)==2:
+                retry=column_read(cuts,tessdata,'rus',1.3,210)
+                reads.append(retry)
+                if cue in retry.get(j,'').lower():
+                    hits.append(retry[j])
+            if len(hits)<2:
+                return None
+            titles[j]=hits[0]
+    hdr=vvo_header(titles)
+    return (hdr,titles) if hdr and hdr['vat']=='EXCLUDED' else None
 
 
 def vvo_recover_header(rows, words, xs, ys):
@@ -464,16 +501,48 @@ def recover_scan_numbers(out, rejected, rows, cells, xs, vr, hdr, contexts, meta
     return attempts
 
 
+def trailing_row(words, xs, ys, image):
+    """Five-column scans may end at six aligned rule tips. Require visible
+    borders AND a single printed number, unit, date and price below the last rule."""
+    if len(xs)!=6 or len(ys)<3 or image.height-ys[-1]<44:
+        return None
+    y=ys[-1]
+    a=np.asarray(image)
+    ends=[]
+    for x in xs:
+        band=a[y+6:y+365,max(0,x-10):x+11]
+        ink=np.any(band<175,axis=1)
+        gaps=np.flatnonzero(np.convolve((~ink).astype(int),[1]*6,'valid')==6)
+        end=int(gaps[0]) if len(gaps) else len(ink)
+        if end<38 or end>=359 or ink[:end].mean()<.91:
+            return None
+        ends.append(y+6+end)
+    if max(ends)-min(ends)>10:
+        return None
+    b=int(np.median(ends))
+    fields=[text_of(cell_words(words,l,y,r,b)) for l,r in zip(xs,xs[1:])]
+    if (re.fullmatch(r'\d+(?:\.\d+){1,5}\.?',fields[0]) and fields[1] and fields[2]
+            and re.fullmatch(r'\d{2}\.\d{2}\.\d{4}',fields[3])
+            and re.fullmatch(r'\d+(?: \d{3})*[.,]\d{2}',fields[4])):
+        return b
+    return None
+
+
 def extract_scan(page, meta, page_no, tessdata, active=None):
     """OCR one scanned PDF page; never authorizes or silently repairs a rate."""
     from tariff_parser import row_candidates, item_id
     separate=meta.get('airport')=='VVO'
     words,xs,ys,hr,vr,angle,w,h,*image=raster_page(page,tessdata,keep_image=True) if separate else raster_page(page,tessdata)
+    tail=trailing_row(words,xs,ys,image[1]) if separate and len(image)==2 else None
+    if tail:
+        ys=[*ys,tail]
     rows,cells=reconstruct(words,xs,ys,hr,angle,w,h,page.rect)
     entry={"page":page_no,"method":"OCR_REVIEW","text":text_of(words),
            "rotation_degrees":angle,"dpi":DPI,"ocr_backend":next((word.get("backend") for word in words if word.get("backend")),"UNKNOWN"),
            "words":[{**word,"bbox":pdf_box(word["box"],angle,w,h,page.rect)} for word in words],
            "grid_columns":xs,"grid_rows":ys,"rows":cells}
+    if tail:
+        entry['last_row_boundary']='ALIGNED_VERTICAL_ENDS'
     # Repeated headings are normal; require a recognized tariff header on each scan.
     found=next(((i,hdr) for i,r in enumerate(rows[:5]) if (hdr:=scanned_header(r))),None)
     recovered = None
@@ -506,6 +575,41 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
                     entry['isolated_header']=second[1]
             except (OSError,ValueError,TypeError,RuntimeError) as exc:
                 entry['header_retry_error']=str(exc)
+    if len(image)==2 and len(xs)==7 and rows and (not found or
+            (found[0]>=0 and found[1]['currency']=='USD' and
+             (found[1]['vat']=='UNKNOWN' or found[1]['date'] is None))):
+        index=found[0] if found else 0
+        try:
+            candidate=bilingual_header(rows[index],cells[index],xs,image[1],tessdata)
+            if candidate:
+                found=(index,candidate[0])
+                entry['isolated_header']=candidate[1]
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:
+            entry['header_retry_error']=str(exc)
+    if len(image)==2 and len(xs)==6 and len(rows)>2:
+        # Physical title and numbering rows identify the five-column layout.
+        # Retry its damaged headings before concluding that there is no tariff.
+        from scan_labels import column_read, view_for
+        for i,row in enumerate(rows[:min(4,len(rows)-1)]):
+            if 'наименован' not in row[1].casefold() or sum(
+                    v.strip()==str(j) for j,v in enumerate(rows[i+1],1))<4:
+                continue
+            try:
+                titles={j:view_for(image[1],xs,cells[i],j) for j in (2,3,4)}
+                if not all(titles.values()):
+                    break
+                values=column_read(titles,tessdata)
+                alt=row[:2]+[values.get(j,'') for j in (2,3,4)]
+                new=vvo_header(alt,rows[i+1])
+                if new and new['currency']=='RUB' and new['vat']!='UNKNOWN' and (
+                        not found or (found[0]==i and found[1]['vat'] in ('UNKNOWN',new['vat'])
+                        and found[1]['currency'] in ('UNKNOWN',new['currency']))):
+                    found=(i,new)
+                    recovered=(i,new,row,'GRID_HEADER_CUES',None)
+                    entry['isolated_header']=alt
+            except (OSError,ValueError,TypeError,RuntimeError) as exc:
+                entry['header_retry_error']=str(exc)
+            break
     if found is None:
         return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
     off,hdr=found
@@ -519,7 +623,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
             isolated=True
             entry['numeric_read']='ISOLATED_CELLS'
     if (len(image)==2 and len(xs)==7 and
-            (hdr['n'],hdr['u'],hdr['v'],hdr['date'],hdr['note'],hdr['currency'])==(1,2,3,4,5,'RUB')):
+            (hdr['n'],hdr['u'],hdr['v'],hdr['date'],hdr['note'])==(1,2,3,4,5) and hdr['currency'] in ('RUB','USD')):
         from adaptive_scan import refine, reread_text, crosscheck_cells
         adjusted=[r.copy() for r in rows]
         try:
@@ -527,11 +631,29 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
                        lambda i:bounded_row_columns(cells[i],xs,vr,(0,2,3,4)))
             if not isolated:
                 crosscheck_cells(adjusted,cells,xs,off+1,image[1],tessdata,audit)
-            reread_text(adjusted,cells,xs,off+1,image,tessdata,words,audit)
+            if hdr['currency']=='RUB':
+                reread_text(adjusted,cells,xs,off+1,image,tessdata,words,audit)
             rows=adjusted
             entry['adaptive_read']=audit
         except (OSError,ValueError,RuntimeError,TypeError) as exc:
             entry['adaptive_read']={'error':str(exc)}
+    if (len(image)==2 and hdr['n']==1 and hdr['u']==2 and
+            (hdr['width'],hdr['v']) in ((5,4),(6,3))):
+        from scan_labels import read_descriptions
+        first=off+1
+        if first<len(rows) and sum(v.strip()==str(j) for j,v in enumerate(rows[first],1))>=4:
+            first+=1
+        audit=entry.setdefault('adaptive_read',{})
+        adjusted=[r.copy() for r in rows]
+        label_audit={}
+        try:
+            read_descriptions(adjusted,cells,xs,first,image[1],tessdata,hdr,label_audit)
+        except (OSError,ValueError,TypeError,RuntimeError) as exc:
+            audit['label_error']=str(exc)
+        else:
+            rows=adjusted
+            audit.setdefault('corrections',[]).extend(label_audit.get('corrections',[]))
+            audit['labels']=label_audit.get('labels',[])
     sig=tuple(hdr[k] for k in ("n","u","v","cur","date","note","conditions","vat","currency","width"))
     relative=[x/w for x in xs]
     trail={}
@@ -604,8 +726,8 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     if corrections:
         issues[0].update(numeric_attempts=len(attempts)+len(corrections),
                          recovered_items=issues[0].get('recovered_items',0)+sum(x['column']==1 for x in corrections),
-                         recovered_amounts=issues[0].get('recovered_amounts',0)+sum(x['column']==4 for x in corrections),
-                         recovered_dates=sum(x['column']==5 for x in corrections),
+                         recovered_amounts=issues[0].get('recovered_amounts',0)+sum(x['column']==hdr['v']+1 for x in corrections),
+                         recovered_dates=sum(hdr['date'] is not None and x['column']==hdr['date']+1 for x in corrections),
                          recovered_text=sum(x['column'] in (2,3) for x in corrections))
     if not out:
         issues.append({"page":page_no,"issue":"OCR_NO_TARIFF_ROWS"})
