@@ -16,7 +16,7 @@ class AnchorParser(HTMLParser):
         if tag=='a' and self.current is not None:
             self.links.append(self.current); self.current=None
 
-TARIFF=re.compile(r'тариф|прейскурант|сборы|сборов|tariff|charges|pricing|pricelist|rates|aip|gen[-_ .]?4',re.I)
+TARIFF=re.compile(r'тариф|прейскурант|pre[iy]skurant|сборы|сборов|tariff|charges|pricing|pricelist|rates|aip|gen[-_ .]?4',re.I)
 PARTNERS=re.compile(r'авиакомпан|перевозчик|партнер|партнёр|airlines|partners|handling',re.I)
 NOISE=re.compile(r'(^|[/_ -])(news|novosti|press[-_]?center|procurement|zakupki|advertising|reklama|tenders?|vacancies)([/_ .-]|$)|новост|закупк|реклам|ваканси|тендер',re.I)
 

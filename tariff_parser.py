@@ -5,7 +5,10 @@ import pymupdf
 
 def clean(s): return ' '.join((s or '').split())
 def decimal(s):
-    s=clean(s).replace(' ','').replace(',','.')
+    s=clean(s)
+    if ' ' in s and not re.fullmatch(r'[0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]+)?',s):
+        return None
+    s=s.replace(' ','').replace(',','.')
     if not re.fullmatch(r'\d+(?:\.\d+)?',s): return None
     try: return str(Decimal(s))
     except InvalidOperation: return None
@@ -141,6 +144,16 @@ def extract_pdf(path,meta,ocr=False,tessdata=None):
                     elif active and active[3]==ix-1 and compatible(rows,active[0]) and same_geometry(g,active[2]):
                         off=-1;h,trail,_,_=active;recognized=True
                     else:
+                        from international_tariffs import english_table
+                        extra=english_table(rows,{k:v for k,v in meta.items() if k!='document_effective_hint'},ix,issues)
+                        if extra:
+                            for rec in extra:
+                                rec.update(document_effective_hint=meta['document_effective_hint'],table_bbox=list(t.bbox),extraction_method='INTL_PDF')
+                            records.extend(extra)
+                            recognized=True
+                            extracted+=len(extra)
+                            active=None
+                            continue
                         # A different table layout breaks inheritance; metadata before a first header is harmless.
                         if active and active[3]<ix:active=None
                         continue
@@ -152,4 +165,7 @@ def extract_pdf(path,meta,ocr=False,tessdata=None):
                 elif not extracted:issues.append({'page':ix,'issue':'NO_TARIFF_ROWS'})
             except Exception as exc:
                 active=None;issues.append({'page':ix,'issue':'TABLE_ERROR','detail':str(exc)})
+    if any(p.get('adaptive_read',{}).get('markers') for p in evidence):
+        from adaptive_scan import attach_periods
+        attach_periods(records,evidence)
     return records,issues,evidence

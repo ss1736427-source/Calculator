@@ -102,6 +102,10 @@ class International(unittest.TestCase):
         b=io.BytesIO();doc.save(b);self.verify_format('.docx',b.getvalue())
 
     def odf(self,ext):
+        from importlib.util import find_spec
+        if find_spec('odf') is None:
+            from odf_fixture import make_odf
+            return self.verify_format(ext,make_odf(ext,[HEAD,LINE]))
         from odf.opendocument import OpenDocumentText, OpenDocumentSpreadsheet
         from odf.table import Table, TableRow, TableCell
         from odf.text import P

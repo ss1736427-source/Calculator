@@ -38,6 +38,12 @@ class Formats(unittest.TestCase):
         b=io.BytesIO();d.save(b);self.assertEqual(detect(b.getvalue()),'.docx');self.check('.docx',b.getvalue())
     def test_ods(self):
         import io
+        from importlib.util import find_spec
+        if find_spec('odf') is None:
+            from odf_fixture import make_odf
+            data=make_odf('.ods',[self.headers,self.row])
+            self.assertEqual(detect(data),'.ods')
+            return self.check('.ods',data)
         from odf.opendocument import OpenDocumentSpreadsheet
         from odf.table import Table, TableRow, TableCell
         from odf.text import P

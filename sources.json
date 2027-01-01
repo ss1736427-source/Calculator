@@ -53,6 +53,7 @@
     ],
     "urls": [
       "https://aerovlad.ru/ru/partners/aviakompaniiam/dokumenty",
+      "https://aerovlad.ru/partners/aviakompaniiam/dokumenty",
       "https://aotv.aerovlad.ru/page78810796.html",
       "https://aerovlad.ru/media/53728813-7e07-4c6a-a17d-39edb95ec5c5/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-532-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
       "https://aerovlad.ru/media/914950cd-1d0c-44d4-baae-90022412c179/%D0%9F%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D1%83%D1%80%D0%B0%D0%BD%D1%82-(%D0%BE%D1%80%D0%B4.-533-%D0%BE%D1%82-04.08.2026-%D0%B3.)-%D0%94%D0%9B%D0%AF-%D0%A1%D0%90%D0%99%D0%A2%D0%90.pdf",
@@ -123,6 +124,6 @@
     },
     "queue_policy": "VVO_TARIFF_INDEX_20261229",
     "recover_saved_tariffs": true,
-    "document_pattern": "прейскурант.*(?:аэропортов|наземн|орд)|тариф.*(?:аэропортов|наземн)"
+    "document_pattern": "(?:прейскурант|preiskurant|preyskurant).*(?:аэропортов|наземн|орд|ord[-. ])|тариф.*(?:аэропортов|наземн)|(?:airport|ground.handling)[- ](?:fees|charges|tariffs)"
   }
 ]

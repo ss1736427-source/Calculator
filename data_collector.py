@@ -4,7 +4,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit, quote, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
-from urllib.error import URLError
+from urllib.error import URLError, HTTPError
+from http.client import IncompleteRead, RemoteDisconnected
 from html.parser import HTMLParser
 from decimal import Decimal, InvalidOperation
 from tariff_parser import extract_rows, extract_pdf
@@ -37,6 +38,9 @@ def _download_verified(url,hosts,context):
     with build_opener(SafeRedirect(hosts),HTTPSHandler(context=context)).open(Request(url,headers={'User-Agent':'BlueSkyCharges-Research/0.5','Accept':'application/pdf,text/html,*/*'}),timeout=12) as r:
         b=r.read(LIMIT+1)
         if len(b)>LIMIT: raise ValueError('File exceeds limit')
+        length=r.headers.get('Content-Length')
+        if length and length.isdecimal() and len(b)<int(length):
+            raise IncompleteRead(b,int(length)-len(b))
         return b,r.geturl(),r.headers.get_content_type()
 def _native_context():
     import truststore
@@ -47,7 +51,31 @@ def _native_context():
 def _issuer_error(exc):
     reason=exc.reason if isinstance(exc,URLError) else exc
     return isinstance(reason,ssl.SSLCertVerificationError) and getattr(reason,'verify_code',None) in (20,21)
-def download(url, hosts):
+def download(url,hosts):
+    """Retry transient GET failures once. Respect backoff or defer to a later run."""
+    for attempt in range(2):
+        try:
+            return _download_once(url,hosts)
+        except (URLError,TimeoutError,ConnectionResetError,RemoteDisconnected,IncompleteRead) as exc:
+            if attempt:
+                raise
+            delay=1
+            if isinstance(exc,HTTPError):
+                if exc.code not in (408,429,500,502,503,504):
+                    raise
+                retry=(exc.headers or {}).get('Retry-After')
+                if retry is not None:
+                    if not re.fullmatch('[0-9]{1,2}',retry) or int(retry)>5:
+                        raise
+                    delay=max(delay,int(retry))
+                elif exc.code==429:
+                    raise
+            elif isinstance(exc,URLError) and not isinstance(exc.reason,(TimeoutError,ConnectionResetError,RemoteDisconnected)):
+                raise
+            time.sleep(delay)
+
+
+def _download_once(url, hosts):
     if not allowed(url,hosts): raise ValueError('Unapproved URL')
     url=normalize_url(url)
     try:
@@ -78,10 +106,8 @@ def pdf_links(html,base,hosts):
         except ValueError: continue
     return sorted(result)
 def parse_decimal(s):
-    s=clean(s).replace(' ','').replace(',','.')
-    if not re.fullmatch(r'\d+(?:\.\d+)?',s): return None
-    try: return str(Decimal(s))
-    except InvalidOperation: return None
+    from tariff_parser import decimal
+    return decimal(s)
 def save_json(p,obj):
     temp=p.with_name(p.name+'.tmp');temp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(p)
 def is_tariff_url(source,url):
@@ -343,7 +369,7 @@ def main():
     incomplete=has_errors or any(x['queue_remaining'] or not sum(e.get('candidates',0) for e in x['events']) or any(e.get('issues') for e in x['events']) for x in results)
     run_status='NO_CANDIDATES' if not rows else 'PARTIAL' if incomplete else 'CANDIDATES_EXTRACTED'
     prefix='archive_' if args.all_versions else ''
-    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.8-dev10','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
+    save_json(root/(prefix+'report.json'),{'created_at':now(),'collector_version':'0.9-dev1','mode':'ARCHIVE_REPLAY' if args.all_versions else 'OFFLINE' if args.offline else 'ONLINE','run_status':run_status,'publication':'BLOCKED','sources':results,'configured_airports':[s['id'] for s in configured],'candidates':len(rows),'archive':archive['summary']})
     fields=CANDIDATE_FIELDS
     merged=merge_candidates(root/(prefix+'candidates.csv'),rows,fields)
     from catalog_index import reindex

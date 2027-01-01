@@ -17,7 +17,7 @@ UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
          'document_start','document_end','document_consumer','document_route','consumer_scope',
          'route_scope','terminal_hint','service_code','unit_code','effective_from','effective_to',
-         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page','row_evidence_status']
+         'revision_series','series_basis','variant_id','catalog_issue','effective_from_basis','effective_to_basis','observation_state','acquisition','source_url_status','price_conflict','customer_category','section_start','section_page','row_evidence_status','reading_method','reread_fields','note_page']
 
 def text(s):
     s=str(s or '')
@@ -218,6 +218,45 @@ def enrich_row(row,meta,integrity,evidence_status='EVIDENCE_MATCH'):
              catalog_issue='|'.join(issues))
     return r
 
+def coverage_changes(index, rows):
+    """Compare services, not prices, with the last readable edition at each URL."""
+    from collections import Counter, defaultdict
+    editions=defaultdict(list)
+    for entry in index['versions']:
+        if entry['acquisition']=='ONLINE' and entry['integrity']=='SHA256_OK':
+            editions[entry['airport'],entry['url']].append(entry)
+    found=defaultdict(Counter)
+    labels={}
+    for row in rows:
+        if row.get('row_evidence_status')!='ROW_MATCH':
+            continue
+        airport=row['airport']
+        identity=tuple(text(row.get(f)) for f in ('label','unit','currency','vat'))
+        if airport in ('TRN','TIU'):
+            identity+=(text(row.get('context')),)
+        found[airport,row['sha256']][identity]+=1
+        labels[identity]=row['label'][:140]
+    changes=[]
+    for (airport,url),versions in editions.items():
+        versions.sort(key=lambda e:e['version'])
+        last=versions[-1]
+        if not last['latest_for_url']:
+            continue
+        now=found[airport,last['sha256']]
+        for previous in reversed(versions[:-1]):
+            before=found[airport,previous['sha256']]
+            if previous['sha256']==last['sha256'] or not before:
+                continue
+            lost=before-now
+            if lost:
+                changes.append(dict(airport=airport,url=url,sha256=last['sha256'],
+                                    reference=previous['sha256'],before=sum(before.values()),
+                                    now=sum(now.values()),missing=sum(lost.values()),
+                                    examples=list(dict.fromkeys(labels[k] for k in lost))[:3]))
+            break
+    return changes
+
+
 def reindex(root, sources=None):
     root=Path(root)
     rows=[]; fields=[]; seen={}; duplicate_conflicts=set()
@@ -256,6 +295,7 @@ def reindex(root, sources=None):
         if key not in provenance or priority[v['source_url_status']]<priority[provenance[key]['source_url_status']]:
             provenance[key]=v
     cache={};out=[];excluded_scope_rows=0
+    audits={}
     for r in rows:
         key=(r.get('airport'),r.get('sha256'))
         if key in outside_scope:
@@ -271,6 +311,16 @@ def reindex(root, sources=None):
                     if d.get('sha256')==key[1] and isinstance(d.get('pages'),list) and d['pages'] and isinstance(d['pages'][0],dict):
                         first=str(d['pages'][0].get('text') or '');evidence_status='EVIDENCE_MATCH'
                         manifest_state,hashes=read_manifest(d)
+                        if manifest_state=='BOUND':
+                            for page in d['pages']:
+                                if not isinstance(page,dict):continue
+                                point=(key,str(page.get('page',page.get('table'))))
+                                audit=page.get('adaptive_read',{})
+                                corrections={}
+                                for c in audit.get('corrections',[]):
+                                    corrections.setdefault(str(c['row']),[]).append(str(c['column']))
+                                notes={str(m['row']):m for m in audit.get('markers',[]) if 'note_page' in m}
+                                audits[point]=(page.get('reading',{}).get('method',''),corrections,notes)
                 except (OSError,ValueError,TypeError,AttributeError,IndexError):pass
             sections=pass_sections(root/key[0]/(key[1]+'.pdf')) if evidence_status=='EVIDENCE_MATCH' and metadata(first,{})['document_family_hint']=='PASSES' else []
             cache[key]=(first,evidence_status,sections,manifest_state,hashes,{})
@@ -293,7 +343,26 @@ def reindex(root, sources=None):
         r['source_url_status']=origin.get('source_url_status','UNCONFIRMED')
         r['url']=origin.get('final_url') or origin.get('url') or ''
         r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
-        out.append(enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status))
+        item=enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status)
+        if r['row_evidence_status']=='ROW_MATCH':
+            method,corrections,notes=audits.get((key,str(r['page'])),('',{},{}))
+            fields_read=corrections.get(str(r['row']),[])
+            item.update(reading_method=method or ('OCR_RETRY' if fields_read else ''),
+                        reread_fields=','.join(fields_read))
+            note=notes.get(str(r['row']))
+            if (note and note['text'] in item.get('conditions','') and
+                    UNKNOWN not in (iso(note['start']),iso(note['end']))):
+                starts=[v for v in (item['effective_from'],note['start']) if v!=UNKNOWN]
+                ends=[v for v in (item['effective_to'],note['end']) if v!=UNKNOWN]
+                if max(starts)>min(ends):
+                    item['catalog_issue']+='|SCOPE_OR_DATE_CONFLICT'
+                else:
+                    if note['start']==max(starts):item['effective_from_basis']='FOOTNOTE'
+                    if note['end']==min(ends):item['effective_to_basis']='FOOTNOTE'
+                    item.update(effective_from=max(starts),effective_to=min(ends),note_page=note['note_page'],
+                                catalog_issue='|'.join(t for t in item['catalog_issue'].split('|')
+                                                       if t not in ('END_UNKNOWN','START_UNKNOWN')))
+        out.append(item)
     # Same strict variant and effective start, differing amounts: never select automatically.
     groups={}
     for r in out:
@@ -313,7 +382,9 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.8-dev10','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.9-dev1','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+            'reading_methods':dict(Counter(r['reading_method'] for r in out if r.get('reading_method'))),
+            'bounded_by_note':sum(bool(r.get('note_page')) for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
             'evidence_status':dict(Counter(r['evidence_status'] for r in out)),
             'row_evidence_status':dict(Counter(r['row_evidence_status'] for r in out)),
@@ -321,6 +392,7 @@ def reindex(root, sources=None):
             'consumer_scope':dict(Counter(r['consumer_scope'] for r in out)),
             'route_scope':dict(Counter(r['route_scope'] for r in out)),
             'publication':'BLOCKED'}
+    result['coverage_changes']=coverage_changes(index,out)
     tmp=root/'catalog_report.json.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8');tmp.replace(root/'catalog_report.json')
     return result
 

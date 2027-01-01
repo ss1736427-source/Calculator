@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 import re
 from tariff_parser import clean
+from adaptive_tables import key, profile_layout, paired_grid, paired_rows
 
 UNKNOWN = 'UNKNOWN'
 SYMBOLS = {'€':'EUR', '£':'GBP', 'A$':'AUD', 'NZ$':'NZD', 'US$':'USD'}
@@ -29,7 +30,7 @@ def exact_date(s):
 
 def price(raw, expected=UNKNOWN):
     """No guessing dollar country, decimal grouping, formulas or amounts in prose."""
-    m = re.fullmatch(r'(?:(NZ\$|US\$|A\$|[€£$]|[A-Z]{3})\s*)?([0-9][0-9.,]*)(?:\s*([A-Z]{3}|[€£]))?', clean(raw))
+    m = re.fullmatch(r'(?:(NZ\$|US\$|A\$|[€£$]|[A-Z]{3})\s*)?([0-9][0-9., ]*?)(?:\s*([A-Z]{3}|[€£]))?', clean(raw))
     if not m:
         return None
     prefix, number, suffix = m.groups()
@@ -41,7 +42,9 @@ def price(raw, expected=UNKNOWN):
     currency = currencies.pop()
     if currency not in {'EUR','GBP','USD','CAD','AUD','NZD','SGD','HKD','CHF','KZT','RUB','AED','ISK','JPY','CNY','NOK','SEK','PLN','INR'}:
         return None
-    if re.fullmatch(r'\d{1,3}(?:,\d{3})+\.\d{1,4}',number):
+    if re.fullmatch(r'\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?',number):
+        number=number.replace(' ','').replace(',','.')
+    elif re.fullmatch(r'\d{1,3}(?:,\d{3})+\.\d{1,4}',number):
         number=number.replace(',','')
     elif re.fullmatch(r'\d{1,3}(?:\.\d{3})+,\d{1,4}',number):
         number=number.replace('.','').replace(',','.')
@@ -75,8 +78,17 @@ def english_table(table, meta, page, issues):
                'fee':'rate','amount':'rate','currency':'currency','currency code':'currency',
                'effective from':'start','valid from':'start','effective date':'start',
                'conditions':'conditions','notes':'notes','vat':'vat'}
+    aliases.update({
+        'charge':'name','service description':'name','charge name':'name','tariff':'rate','unit price':'rate',
+        'price per unit':'rate','unit of measurement':'unit','applicable from':'start','tax':'vat',
+        'услуга':'name','наименование услуги':'name','наименование':'name','единица измерения':'unit',
+        'ед изм':'unit','ставка':'rate','тариф':'rate','валюта':'currency','действует с':'start',
+        'дата начала действия':'start','ндс':'vat','условия':'conditions','примечание':'notes',
+        'leistung':'name','einheit':'unit','preis':'rate','entgelt':'rate','währung':'currency','gültig ab':'start',
+        'prestation':'name','unité':'unit','tarif':'rate','devise':'currency','date d effet':'start',
+        'servizio':'name','unità':'unit','tariffa':'rate','valuta':'currency','valido dal':'start'})
     for ix, header in enumerate(table):
-        names = [clean(re.sub(r'([a-z])([A-Z])',r'\1 \2',s or '').replace('_',' ')).lower() for s in header]
+        names = [key(s) for s in header]
         keys = [aliases.get(s) for s in names]
         if not {'name','unit','rate'} <= set(keys):
             continue
@@ -85,15 +97,15 @@ def english_table(table, meta, page, issues):
             return []
         rows = []
         for n, values in enumerate(table[ix+1:],ix+2):
-            if not any(values):
+            if not any(values) or list(map(key,values))==names:
                 continue
             fields = dict(zip(keys, map(clean,values)))
             start = exact_date(fields.get('start',''))
-            tax = {'included':'INCLUDED','excluded':'EXCLUDED'}.get(fields.get('vat','').lower(),UNKNOWN)
+            tax = {'included':'INCLUDED','excluded':'EXCLUDED','включён':'INCLUDED','без ндс':'EXCLUDED','с ндс':'INCLUDED'}.get(fields.get('vat','').lower(),UNKNOWN)
             r = None
             name = fields.get('name','')
-            aviation = re.search(r'\b(aircraft|aerodrome|passengers?|landing|take[- ]?off|airside|runway|apron|MTOW|aviation)\b',name,re.I)
-            other = re.search(r'\b(car|cars|taxi|training course|hotel|procurement)\b',name,re.I)
+            aviation = re.search(r'\b(aircraft|aerodrome|passengers?|landing|take[- ]?off|airside|runway|apron|MTOW|aviation|взл[её]т\w*|посадк\w*|аэропорт\w*|аэровокзал\w*|пассажир\w*|fluggast\w*|landegebühr\w*|landung|atterrissage|avion|passagers?|atterraggio|aeromobil\w*|passeggeri)\b',name,re.I)
+            other = re.search(r'\b(car|cars|taxi|training course|hotel|procurement|закупк\w*|автомобил\w*|гостиниц\w*)\b',name,re.I)
             if (aviation and not other and len(values)==len(keys) and
                     (not fields.get('start') or start!=UNKNOWN)):
                 r = candidate(meta,(page,n,fields.get('item') or n),fields['name'],fields['unit'],
@@ -156,29 +168,32 @@ def html_profile(path, meta, issues):
     notes=[text(n) for n in doc.xpath('//p|//li[not(ul) and not(ol)]') if len(text(n))<600]
     for i, t in enumerate(doc.xpath('//table'),1):
         cap=clean(' '.join(t.xpath('./caption//text()')))
-        cells=grid(t)
-        if not cells: continue
-        h=cells[0]
-        if not h: continue
-        kind=None
-        if code=='SKL' and cap=='Landing fees' and h==['Item','Fee (including VAT)']:
-            kind='landing'
-        elif code=='GUL' and cap.startswith('Schedule of charges') and h==['Charge','Ex GST','Incl GST']:
-            kind='dual'
-        elif code=='TRG' and h==['Landing charges for Non Regular Passenger Transport Aircraft','Charges']:
-            kind='nonregular'
-        elif code=='TRG' and len(h)==2 and h[0].startswith('Landing Charges for Regular Passenger Transport') and re.fullmatch(r'20\d\d/\d\d',h[1]):
-            kind='terminal'
-        elif code=='OAM' and len(h)==3 and h[:2]==['Type','Weight Category (kgs)'] and re.fullmatch(r'20\d\d/20\d\d Charges \(GST inclusive\)',h[2]):
-            kind='weight'
-        elif code=='TIU' and len(h)==4 and h[:2]==['Type','Weight Category (kgs)'] and re.fullmatch(r'Terminal Users \$\s*20\d\d/20\d\d \(GST inclusive\)',h[2]) and h[3]=='Non '+h[2]:
-            kind='terminal_type'
-        if not kind: continue
-        start=exact_date(cap.partition('Effective ')[2]) if code=='GUL' else UNKNOWN
+        if code=='GUL' and not key(cap).startswith('schedule of charges'):
+            continue
+        try:
+            cells=paired_grid(t) if code=='GUL' else grid(t)
+        except ValueError as exc:
+            issues.append({'issue':'INTL_TABLE_STRUCTURE','page':i,'detail':str(exc)})
+            continue
+        plan=profile_layout(code,cells,cap,path,meta,price)
+        if not plan:
+            continue
+        kind,offset,order,reading=plan
+        h=[cells[offset][j] for j in order]
+        if kind=='dual':
+            stamps=re.split(r'\beffective(?:\s+from)?\b\s*[:–-]?\s*',cap,flags=re.I)
+            start=exact_date(stamps[1]) if len(stamps)==2 else UNKNOWN
+        else:
+            start=UNKNOWN
         relevant=[s for s in notes if re.search(r'double the landing fee|touch and go|training session|subject to separate agreement|approval notice|inclusive of GST|tow plane',s,re.I)]
         evidence.append({'table':i,'title':title,'caption':cap,'rows':cells,'notes':relevant})
-        for n,r in enumerate(cells[1:],2):
-            if not r: continue
+        evidence[-1]['reading']=reading or dict(method='HEADER',columns=order,header_index=offset)
+        for n,raw in enumerate(cells[offset+1:],offset+2):
+            if not raw or list(map(key,raw))==list(map(key,cells[offset])): continue
+            r=[raw[j] for j in order] if len(raw)==len(h) else []
+            if kind=='dual' and len(r)==3 and not paired_rows([r],[0,1,2],price):
+                issues.append({'issue':'GST_PAIR_MISMATCH','page':i,'row':n})
+                continue
             if len(r)!=len(h) or not r[0]:
                 issues.append({'issue':'INTL_ROW_REVIEW','page':i,'row':n});continue
             for col in ([1,2] if kind=='dual' else [2,3] if kind=='terminal_type' else [len(h)-1]):
@@ -191,9 +206,9 @@ def html_profile(path, meta, issues):
                     elif label.startswith('Parking period for Aircraft') and '24 hour' in label:unit='per 24 h or part'
                 elif kind=='dual':
                     currency='AUD';tax='GST_EXCLUDED' if col==1 else 'GST_INCLUDED'
-                    if 'per tonne MTOW' in label:unit='per tonne MTOW'
-                    elif 'Minimum charge' in label:unit='minimum'
-                    elif 'Flat fee per day' in label:unit='per day'
+                    if 'per tonne mtow' in key(label):unit='per tonne MTOW'
+                    elif 'minimum charge' in key(label):unit='minimum'
+                    elif 'flat fee per day' in key(label):unit='per day'
                     elif 'per movement' in label:unit='per movement'
                 elif kind in ('weight','terminal_type'):
                     if 'non-payment' in label.lower():
@@ -208,11 +223,11 @@ def html_profile(path, meta, issues):
                     if kind=='terminal' and 'per passenger' in label:unit='per passenger'
                     if kind=='nonregular' and 'kgs' in label:unit='per landing'
                     context=h[0]+' · '+h[1]
-                row=candidate(meta,(i,n,f'{i}.{n}.{col+1}'),label,unit or '',r[col],currency,
+                row=candidate(meta,(i,n,f'{i}.{n}.{order[col]+1}'),label,unit or '',r[col],currency,
                               tax=tax,context=context,doc_start=start,method='INTL_HTML',
                               conditions=' · '.join([h[col],*relevant]),note='Currency by source profile' if currency!='GBP' else '')
                 if row:rows.append(row)
-                else:issues.append({'issue':'INTL_ROW_REVIEW','page':i,'row':n,'column':col+1})
+                else:issues.append({'issue':'INTL_ROW_REVIEW','page':i,'row':n,'column':order[col]+1})
     return rows,evidence
 
 

@@ -224,11 +224,13 @@ def scanned_header(row):
     # A ruled table can still have a clear «измерения» when OCR mangles
     # «Единица». Keep the original cells in evidence and check every other
     # identifying heading before retrying the usual header parser.
-    if not ('№' in row[0] and 'наименование' in row[1].casefold()
+    number=bool(re.fullmatch(r'(?:№|no\.?|n[º°])\s*[пn]\s*/\s*[пn]',row[0].strip(),re.I))
+    if not (('№' in row[0] or number) and 'наименование' in row[1].casefold()
             and 'измерения' in row[2].casefold() and 'стоимость' in row[3].casefold()
             and 'действия' in row[4].casefold() and 'примечания' in row[5].casefold()):
         return None
     normalized = row.copy()
+    if number:normalized[0]='№ п/п'
     normalized[2] = 'Единица измерения'
     return header(normalized)
 
@@ -479,6 +481,31 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
         recovered = vvo_recover_header(rows, words, xs, ys)
         if recovered:
             found = recovered[:2]
+    if len(image)==2 and len(xs)==7 and (not found or found[1]['date'] is None or found[1]['currency']=='UNKNOWN'):
+        from adaptive_scan import reread_header
+        index=found[0] if found else 0
+        if rows and index>=0 and 'наименован' in rows[index][1].lower():
+            try:
+                second=reread_header(image[1],cells,xs,index,tessdata)
+                if not second and found and found[1]['date'] is None:
+                    # Re-read the date header in isolation. Keep the rest of the
+                    # independently recognized heading, including its VAT basis.
+                    cut=image[1].crop((xs[4]+12,cells[index]['y0']+5,xs[5]-12,cells[index]['y1']-5))
+                    if min(cut.size)>=10 and cut.width*cut.height<250000:
+                        headings=[text_of(read_words_embedded(ImageOps.expand(
+                            cut.resize((cut.width*m,cut.height*m)),border=24,fill=255),tessdata)) for m in (1,2)]
+                        if all(h.casefold()=='дата начала действия' for h in headings):
+                            titles=rows[index].copy()
+                            titles[4]=headings[0]
+                            retry_header=scanned_header(titles)
+                            if retry_header and retry_header["date"]==4:
+                                second=retry_header,titles
+                if second and (not found or (found[1]['currency'] in ('UNKNOWN',second[0]['currency'])
+                        and found[1]['vat'] in ('UNKNOWN',second[0]['vat']))):
+                    found=(index,second[0])
+                    entry['isolated_header']=second[1]
+            except (OSError,ValueError,TypeError,RuntimeError) as exc:
+                entry['header_retry_error']=str(exc)
     if found is None:
         return [],[{"page":page_no,"issue":"OCR_NO_SUPPORTED_TARIFF_GRID"}],entry,None
     off,hdr=found
@@ -491,6 +518,20 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
             rows,hdr,isolated_rejected=reread
             isolated=True
             entry['numeric_read']='ISOLATED_CELLS'
+    if (len(image)==2 and len(xs)==7 and
+            (hdr['n'],hdr['u'],hdr['v'],hdr['date'],hdr['note'],hdr['currency'])==(1,2,3,4,5,'RUB')):
+        from adaptive_scan import refine, reread_text, crosscheck_cells
+        adjusted=[r.copy() for r in rows]
+        try:
+            audit={} if isolated else refine(adjusted,cells,xs,off+1,image,tessdata,
+                       lambda i:bounded_row_columns(cells[i],xs,vr,(0,2,3,4)))
+            if not isolated:
+                crosscheck_cells(adjusted,cells,xs,off+1,image[1],tessdata,audit)
+            reread_text(adjusted,cells,xs,off+1,image,tessdata,words,audit)
+            rows=adjusted
+            entry['adaptive_read']=audit
+        except (OSError,ValueError,RuntimeError,TypeError) as exc:
+            entry['adaptive_read']={'error':str(exc)}
     sig=tuple(hdr[k] for k in ("n","u","v","cur","date","note","conditions","vat","currency","width"))
     relative=[x/w for x in xs]
     trail={}
@@ -559,6 +600,13 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
         issues[0].update(numeric_attempts=len(attempts),
                          recovered_items=sum(a['outcome']=='ITEM_AND_PRICE_RECOVERED' for a in attempts),
                          recovered_amounts=sum(a['outcome']=='PRICE_RECOVERED' for a in attempts))
+    corrections=entry.get('adaptive_read',{}).get('corrections',[])
+    if corrections:
+        issues[0].update(numeric_attempts=len(attempts)+len(corrections),
+                         recovered_items=issues[0].get('recovered_items',0)+sum(x['column']==1 for x in corrections),
+                         recovered_amounts=issues[0].get('recovered_amounts',0)+sum(x['column']==4 for x in corrections),
+                         recovered_dates=sum(x['column']==5 for x in corrections),
+                         recovered_text=sum(x['column'] in (2,3) for x in corrections))
     if not out:
         issues.append({"page":page_no,"issue":"OCR_NO_TARIFF_ROWS"})
     return out,issues,entry,(sig,trail,relative,page_no)
