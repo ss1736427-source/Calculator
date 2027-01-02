@@ -80,7 +80,7 @@ function checkRow(r,q,editions){
   if(r.row_evidence_status==='LEGACY_DOCUMENT_ONLY')review.push('ROW_EVIDENCE_LEGACY');
   if(String(r.extraction_method||'').startsWith('INTL_'))fail('INTL_REVIEW');
   if(isTrue(r.archive_only))fail('ARCHIVE_ONLY');
-  if(isTrue(r.price_conflict))fail('PRICE_CONFLICT');
+  if(isTrue(r.price_conflict)||r.rate_check==='CONFLICT')fail('PRICE_CONFLICT');
   const verified=verifiedVvo(r);
   const vvoParking=verified&&r.vvo_rule==='PASSENGER_AIRPLANE_PARKING';
   if(r.extraction_method==='OCR_GRID'&&!verified)fail('OCR_REVIEW');

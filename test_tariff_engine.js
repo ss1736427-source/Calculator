@@ -30,7 +30,8 @@ test('confirmed VVO rates stay within the passenger-airplane test profile',()=>{
   const adult={...base,catalog_id:'vvo-adult',service_code:'PASSENGER_HANDLING',unit_code:'PASSENGER',rate:'292.00',vvo_rule:'DOMESTIC_ADULT'};
   const query={...q,airport:'VVO',route:'DOMESTIC_EXCEPT_MOSCOW',mass:'250',pax:'250',hours:'1',vvoStandard:true,vvoAdultOnly:true,services:['LANDING','PARKING','PASSENGER_HANDLING']};
   const items=[base,parking,adult], ids=items.map(r=>r.catalog_id);
-  assert.equal(E.plan([{...base,ocr_verified:false}],query).groups[0].candidates.length,0);
+  assert.equal(E.plan([{...base,ocr_verified:false,rate_check:'MATCH'}],query).groups[0].candidates.length,0);
+  assert.equal(E.plan([{...base,rate_check:'CONFLICT'}],query).groups[0].candidates.length,0);
   assert.equal(E.plan(items,{...query,vvoStandard:false}).groups[0].candidates.length,0);
   assert.equal(E.plan(items,{...query,mass:'12'}).groups[0].candidates.length,0);
   assert.equal(E.plan(items,{...query,vvoAdultOnly:false}).groups[2].candidates.length,0);

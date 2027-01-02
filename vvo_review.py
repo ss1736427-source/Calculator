@@ -64,7 +64,7 @@ def reviewable_rows(folder: Path, contents: str):
             continue
         service, unit, rule = profile
         amount = rate_decimal(row.get('rate_raw', '').replace(' ', ''))
-        if (row.get('page') != '1' or row.get('archive_only', '').casefold() == 'true'
+        if (row.get('rate_check')=='CONFLICT' or row.get('page') != '1' or row.get('archive_only', '').casefold() == 'true'
                 or row.get('source_integrity') != 'SHA256_OK' or row.get('evidence_status') != 'EVIDENCE_MATCH'
                 or row.get('document_consumer') != 'RUSSIAN_OPERATOR' or row.get('source_url_status') not in ('ONLINE', 'DECLARED')
                 or row.get('service_code') != service or row.get('unit_code') != unit
@@ -89,9 +89,46 @@ def reviewable_rows(folder: Path, contents: str):
                    service=service, unit=unit, rule=rule, proof=proof)
 
 
+# The checked semantic profiles are not transferable to another edition.
+# The 532 original was inspected against these exact printed rows & dates.
+# No price is stored here: amounts must be obtained from pixels.
+AUTO_532_ROWS={'1.1.3':'6','1.2.3':'11','1.3':'13','2.1.1.1':'18'}
+
+
+def auto_confirmed(folder, row, config):
+    from row_evidence import read_manifest, row_hash, checksum
+    if (not config or row.get('sha256')!=AIRPORT_532 or AUTO_532_ROWS.get(row.get('item'))!=row.get('row')
+            or row.get('row_evidence_status')!='ROW_MATCH'
+            or row.get('rate_check')!='MATCH' or row.get('rate_item_check')!='MATCH'
+            or row.get('effective_date')!='2023-02-03' or row.get('effective_from')!='2026-08-11'
+            or row.get('effective_to')!='UNKNOWN' or row.get('role')=='INCLUDED_COMPONENT'
+            or row.get('price_conflict')=='True'):
+        return False
+    try:
+        if rate_decimal(row['rate_raw'].replace(' ',''))!=rate_decimal(row['rate_observed']):
+            return False
+        base=folder/'VVO'/AIRPORT_532
+        ev=json.loads(base.with_suffix('.evidence.json').read_text(encoding='utf-8'))
+        state,hashes=read_manifest(ev)
+        digest=row_hash(row)
+        saved=json.loads(base.with_suffix('.rate-check.json').read_text(encoding='utf-8'))
+        proof=saved['results'].get(digest)
+        return bool(ev['sha256']==AIRPORT_532 and state=='BOUND' and digest in hashes
+                    and saved.get('manifest')==ev['row_manifest']['checksum']
+                    and saved.get('signature')==config[1]
+                    and saved['checksum']==checksum(saved['results'])
+                    and proof=={'rate_check':'MATCH','rate_observed':row['rate_observed'],'rate_item_check':'MATCH'})
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):
+        return False
+
+
 def review_state(folder, contents):
     saved = stored_reviews(folder)
-    return [dict(row, verified_at=saved[row['id']]['verified_at']
+    rows={r.get('catalog_id'):r for r in csv.DictReader(io.StringIO(contents),delimiter=';')}
+    from rate_verification import configuration
+    config=configuration() if any(r.get('sha256')==AIRPORT_532 and r.get('rate_check')=='MATCH' for r in rows.values()) else None
+    return [dict(row, auto_verified=auto_confirmed(folder,rows[row['id']],config),
+                 verified_at=saved[row['id']]['verified_at']
                  if saved.get(row['id'], {}).get('proof') == row['proof'] else None)
             for row in reviewable_rows(folder, contents)]
 

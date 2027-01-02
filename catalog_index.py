@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 from archive_index import build_index
 from row_evidence import read_manifest, row_status, row_hash
+from rate_verification import FIELDS as RATE_FIELDS, configuration as rate_configuration, verify_document, result as rate_result
 
 UNKNOWN = 'UNKNOWN'
 EXTRA = ['catalog_id','source_integrity','evidence_status','issuer_hint','document_family_hint','document_number_hint',
@@ -295,7 +296,13 @@ def reindex(root, sources=None):
         if key not in provenance or priority[v['source_url_status']]<priority[provenance[key]['source_url_status']]:
             provenance[key]=v
     cache={};out=[];excluded_scope_rows=0
-    audits={}
+    audits={};rate_checks={}
+    from collections import defaultdict
+    scans=defaultdict(list)
+    for row in rows:
+        if row.get('extraction_method')=='OCR_GRID':
+            scans[row.get('airport'),row.get('sha256')].append(row)
+    rate_config=rate_configuration() if scans else None
     for r in rows:
         key=(r.get('airport'),r.get('sha256'))
         if key in outside_scope:
@@ -312,6 +319,8 @@ def reindex(root, sources=None):
                         first=str(d['pages'][0].get('text') or '');evidence_status='EVIDENCE_MATCH'
                         manifest_state,hashes=read_manifest(d)
                         if manifest_state=='BOUND':
+                            if key in scans:
+                                rate_checks[key]=verify_document(p.parent,key[1],d,scans[key],hashes,rate_config)
                             for page in d['pages']:
                                 if not isinstance(page,dict):continue
                                 point=(key,str(page.get('page',page.get('table'))))
@@ -345,6 +354,11 @@ def reindex(root, sources=None):
         r['url']=origin.get('final_url') or origin.get('url') or ''
         r['observation_state']='LATEST_OBSERVED' if key in latest else 'OLDER_OBSERVATION' if key in observed else 'UNTRACKED'
         item=enrich_row(r,meta,integrity.get(key,'UNVERIFIED'),evidence_status)
+        if r.get('extraction_method')=='OCR_GRID':
+            proof=rate_checks.get(key,{}).get(row_hash(r)) if r['row_evidence_status']=='ROW_MATCH' else None
+            item.update(proof or rate_result())
+        else:
+            item.update({f:'' for f in RATE_FIELDS})
         if r['row_evidence_status']=='ROW_MATCH':
             method,corrections,notes,labels=audits.get((key,str(r['page'])),('',{},{},{}))
             if r.get('extraction_method')=='OCR_GRID':
@@ -377,7 +391,7 @@ def reindex(root, sources=None):
         except (InvalidOperation,KeyError):conflict=False
         if conflict:
             for r in group:r['price_conflict']='True'
-    fields=list(dict.fromkeys(fields+['archive_only']+EXTRA))
+    fields=list(dict.fromkeys(fields+['archive_only']+EXTRA+list(RATE_FIELDS)))
     temp=root/'catalog.csv.tmp'
     with temp.open('w',encoding='utf-8-sig',newline='') as f:
         writer=csv.DictWriter(f,fieldnames=fields,delimiter=';',extrasaction='ignore')
@@ -385,7 +399,8 @@ def reindex(root, sources=None):
         for row in out:writer.writerow({k:("'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()})
     temp.replace(root/'catalog.csv')
     from collections import Counter
-    result={'version':'0.9-dev2','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+    result={'version':'0.9-dev8','rows':len(out),'excluded_scope_rows':excluded_scope_rows,'configured_airports':[s['id'] for s in sources],'airport_rows':dict(Counter(r['airport'] for r in out if r['archive_only']!='True')),'missing_start':sum(r['effective_from']==UNKNOWN for r in out),'price_conflicts':sum(r.get('price_conflict')=='True' for r in out),'archive_only':sum(r['archive_only']=='True' for r in out),
+            'rate_verification':dict(Counter(r['rate_check'] for r in out if r.get('rate_check'))),
             'reading_methods':dict(Counter(r['reading_method'] for r in out if r.get('reading_method'))),
             'bounded_by_note':sum(bool(r.get('note_page')) for r in out),
             'source_integrity':dict(Counter(r['source_integrity'] for r in out)),
