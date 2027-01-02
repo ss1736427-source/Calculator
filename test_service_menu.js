@@ -61,7 +61,7 @@ assert.match(el('serviceSelect').innerHTML,/TLL · Landing fees/);
 select(key('heading','LED',heading));assert.equal(count(),1);
 get("tab=6;render()");assert.equal(el('serviceSelect').hidden,true);
 assert.match(el('view').innerHTML,/Сохранены без изменений<\/small><div class="rate">11/);
-get("tab=1;render()");assert.equal(el('serviceSelect').hidden,false);assert.equal(count(),1);
+get("tab=1;render()");assert.equal(el('serviceSelect').hidden,true);assert.equal(count(),1);
 get("setRows(fixture.filter(r=>r.airport!=='LED'),false)");assert.equal(selected(),'');assert.equal(count(),10);
 el('airport').value='SVO';el('airport').onchange();assert.equal(count(),0);assert.equal(el('serviceSelect').disabled,true);
 assert.doesNotMatch(el('view').innerHTML,/Карточка тарифа/);
@@ -81,3 +81,14 @@ for(const filename of process.argv.slice(2)){
   assert.ok(summary.same&&summary.scoped,filename);
   console.log('PASS real catalog',path.basename(path.dirname(filename)),JSON.stringify(summary));
 }
+
+
+// New cascade: every original record remains individually reachable; never
+// combine same-number items or notes from different airports or documents.
+get("tariffFilter='current';setRows(fixture,false);tab=1;render()");
+el('airport').value='VVO';el('airport').onchange();
+assert.equal(get(`(()=>{const tree=cascadeTree(tariffScope(airportRows()));const visit=n=>n.row?[n.row]:n.children.flatMap(visit);const all=tree.flatMap(visit);return all.length===8&&all.every(r=>r.airport==='VVO')})()`),true);
+assert.equal(get(`(()=>{let a={airport:'VVO',sha256:'A',item:'1.1',label:'A',row_note:'см. п. 2.1'},b={airport:'VVO',sha256:'A',item:'2.1',label:'B'},c={...b,sha256:'B'},d={...b,airport:'LED'};rows=[a,b,c,d];return relatedTariffs(a).length===1&&relatedTariffs(a)[0]===b})()`),true);
+assert.equal(get(`(()=>{const a={airport:'VVO',sha256:'A',item:'1',label:'A',context:'Раздел'},b={...a,sha256:'B'};return cascadeTree([a,b]).length===2})()`),true);
+assert.equal(el('serviceSelect').hidden,true);
+console.log('PASS: airport isolation, individual leaves, separate original documents, explicit same-document references, hidden legacy selector');

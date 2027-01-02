@@ -39,6 +39,23 @@ def label_image(folder, digest, body, page, row, field="label"):
                               colorspace=pymupdf.csGRAY,alpha=False).tobytes('png')
 
 
+def page_image(body, page):
+    """Render a bounded page raster of the verified original, not executable PDF."""
+    import math
+    import pymupdf
+    if not isinstance(page, int) or page < 1:
+        raise ValueError('Invalid page')
+    with pdf_lock, pymupdf.open(stream=body,filetype='pdf') as doc:
+        if page>len(doc):raise ValueError('Invalid page')
+        src=doc[page-1]
+        rect=src.rect
+        if not all(math.isfinite(v) and v>0 for v in (rect.width,rect.height)):
+            raise ValueError('Invalid page geometry')
+        scale=min(3,1800/rect.width,2200/rect.height)
+        image=src.get_pixmap(matrix=pymupdf.Matrix(scale,scale),colorspace=pymupdf.csRGB,alpha=False)
+        return image.tobytes('png'),len(doc)
+
+
 def run_document(action,args):
     try:
         from document_import import install_original,process_saved
@@ -99,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                     rpt['vvo_ocr_reviews']=review_state(folder,contents) if fresh else []
                     return self.send({'csv':contents,'report':rpt})
                 except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
-        if urlsplit(self.path).path in ('/api/original','/api/label.png'):
+        if urlsplit(self.path).path in ('/api/original','/api/label.png','/api/page.png'):
             # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
             try:
                 from archive_index import saved_path
@@ -111,12 +128,17 @@ class Handler(BaseHTTPRequestHandler):
                 entry=next(e for h in histories.values() for e in h if e.get('sha256')==digest)
                 path=saved_path(folder,entry); body=path.read_bytes()
                 if hashlib.sha256(body).hexdigest()!=digest:raise ValueError('Original hash mismatch')
-                if urlsplit(self.path).path=='/api/label.png':
+                if urlsplit(self.path).path in ('/api/label.png','/api/page.png'):
                     if path.suffix.lower()!='.pdf':raise ValueError('Not a PDF')
-                    body=label_image(folder,digest,body,int(q['page'][0]),int(q['row'][0]),q.get('field',['label'])[0])
+                    pages=None
+                    if urlsplit(self.path).path=='/api/page.png':
+                        body,pages=page_image(body,int(q['page'][0]))
+                    else:
+                        body=label_image(folder,digest,body,int(q['page'][0]),int(q['row'][0]),q.get('field',['label'])[0])
                     self.send_response(200)
                     self.send_header('Content-Type','image/png')
                     self.send_header('Content-Length',str(len(body)))
+                    if pages is not None:self.send_header('X-PDF-Pages',str(pages))
                     self.send_header('Cross-Origin-Resource-Policy','same-origin')
                     self.send_header('Cache-Control','no-store')
                     self.end_headers()
