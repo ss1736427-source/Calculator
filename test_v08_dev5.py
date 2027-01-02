@@ -96,15 +96,11 @@ class IncrementalTests(unittest.TestCase):
 
 class ScopedJobTests(unittest.TestCase):
     def test_online_and_offline_pass_airport(self):
-        with tempfile.TemporaryDirectory() as d,patch.object(local_ui,'ROOT',Path(d)),patch.object(local_ui,'state',{}),patch.object(local_ui.subprocess,'run') as sub:
-            sub.return_value.returncode=0
-            local_ui.run('online','VVO')
-            self.assertEqual(sub.call_args.args[0][-2:],['--airport','VVO'])
-            local_ui.run('offline','DME')
-            self.assertEqual(sub.call_args.args[0][-3:],['--offline','--airport','DME'])
+        from collector_service import command_args
+        self.assertEqual(command_args('online','VVO','sources.json','output')[-2:],['--airport','VVO'])
+        self.assertEqual(command_args('offline','DME','sources.json','output')[-3:],['--offline','--airport','DME'])
     def test_http_scope_and_job_state(self):
-        called=threading.Event()
-        with patch.object(local_ui,'sources',return_value=[SOURCE]),patch.object(local_ui,'state',{'running':False}),patch.object(local_ui,'run',side_effect=lambda *a:called.set()) as worker:
+        with tempfile.TemporaryDirectory() as d,patch.object(local_ui,'ROOT',Path(d)),patch.object(local_ui,'sources',return_value=[SOURCE]):
             server=ThreadingHTTPServer(('127.0.0.1',0),local_ui.Handler)
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             def request(method,path):
@@ -117,13 +113,16 @@ class ScopedJobTests(unittest.TestCase):
                 self.assertEqual(request('POST','/api/run/online?airport=UNKNOWN')[0],400)
                 self.assertEqual(request('POST','/api/run/reindex?airport=VVO')[0],400)
                 self.assertEqual(request('POST','/api/run/online?airport=VVO')[0],202)
-                self.assertTrue(called.wait(2));worker.assert_called_once_with('online','VVO')
                 status=request('GET','/api/status')[1]
                 self.assertTrue(status['running'])
                 self.assertEqual(status['airport'],'VVO')
-                self.assertEqual(status['phase'],'TESTS')
+                self.assertEqual(status['phase'],'QUEUED')
                 self.assertGreaterEqual(status['elapsed_seconds'],0)
                 self.assertEqual(request('POST','/api/run/online')[0],409)
+                self.assertEqual(request('GET','/api/results')[0],200)
+                job,_=local_ui.store().claim()
+                self.assertEqual(job['airport'],'VVO')
             finally:server.shutdown();server.server_close();thread.join()
 
 if __name__=='__main__':unittest.main()
+

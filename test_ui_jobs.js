@@ -13,11 +13,11 @@ const fetch=async url=>{
   if(url==='/api/status'){
     statusCalls++;
     if(failOnce&&statusCalls===2){failOnce=false;return response({},503)}
-    const s={running,mode:'online',airport:'VVO',phase:'COLLECTION',elapsed_seconds:14,exit_code:running?null:3};
+    const s={running,snapshot_revision:running?1:2,mode:'online',airport:'VVO',phase:'COLLECTION',elapsed_seconds:14,exit_code:running?null:3};
     if(statusCalls%3===0)running=false;
     return response(s);
   }
-  if(url==='/api/results'){results++;assert(!running);return response({csv:'airport;label;rate;calculable\nVVO;fixture;100;False\n',report})}
+  if(url==='/api/results'){results++;return response({revision:running?1:2,csv:'airport;label;rate;calculable\nVVO;fixture;100;False\n',report})}
   if(url.startsWith('/api/run/')){posts.push(url);running=true;return response({started:true},202)}
   throw Error('Unexpected request '+url);
 };
@@ -26,8 +26,11 @@ const get=code=>vm.runInContext(code,context);
 (async()=>{
   scripts.forEach(s=>get(s));
   assert.equal(el('online').disabled,true);
+  await new Promise(r=>setTimeout(r,0));
+  assert.equal(get('rawRows.length'),1,'previous catalogue available before completion');
+  assert.equal(get('jobRunning'),true);
   await get('jobPoll');
-  assert.equal(results,1,'reload during running must retrieve only after job completion');
+  assert.equal(results,2,'load previous snapshot immediately, then refresh after publication');
   assert(statusCalls>=4,'transient status error should recover');
   assert.equal(el('online').disabled,false);
   el('airport').value='VVO';el('airport').onchange();
@@ -80,3 +83,4 @@ const get=code=>vm.runInContext(code,context);
   assert.match(el('view').innerHTML,/Импортированный отчёт/);
   console.log('PASS: UI reload/poll retry, scoped ONLINE, source log, DEMO return, report separation (mock DOM/HTTP)');
 })().catch(e=>{console.error(e);process.exitCode=1});
+

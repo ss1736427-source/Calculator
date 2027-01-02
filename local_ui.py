@@ -1,4 +1,6 @@
-import csv, hashlib, json, re, secrets, subprocess, sys, threading, time, webbrowser
+import hashlib, json, re, secrets, sys, threading, time, webbrowser
+from collector_store import Store, Busy
+from collector_service import ensure_worker
 from urllib.parse import urlsplit, parse_qs
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,11 +9,11 @@ SOURCE_FILE='sources.json'
 OUTPUT_DIR='output'
 LOG_FILE='collector-ui.log'
 TOKEN=secrets.token_urlsafe(32)
-lock=threading.Lock(); state={'running':False,'exit_code':None,'error':None,'document_action':None,'mode':None,'airport':None,'phase':None,'started_at':None}
 def sources():return json.loads((ROOT/SOURCE_FILE).read_text(encoding='utf-8'))
-def ocr_status():
-    from ocr_support import status
-    return status()
+def store():return Store(ROOT/OUTPUT_DIR)
+def empty_results():
+    return {'revision':None,'published_at':None,'csv':'airport;label;rate;calculable\n',
+            'report':{'configured_sources':sources(),'publication':'BLOCKED','archive_index':{'versions':[]},'vvo_ocr_reviews':[],'ocr_status':{}}}
 pdf_lock=threading.Lock()
 
 def label_image(folder, digest, body, page, row, field="label"):
@@ -56,36 +58,16 @@ def page_image(body, page):
         return image.tobytes('png'),len(doc)
 
 
-def run_document(action,args):
-    try:
-        from document_import import install_original,process_saved
-        with pdf_lock:
-            result=(install_original if action=='import' else process_saved)(sources(),ROOT/OUTPUT_DIR,*args)
-        with lock:state.update(exit_code=0 if result.get('candidates',0) else 3,document_action=result)
-    except Exception as e:
-        with lock:state.update(error=str(e),exit_code=1)
-    finally:
-        with lock:state.update(running=False,phase=None)
-def run(mode,airport=None):
-    try:
-        with (ROOT/LOG_FILE).open('wb') as log:
-            code=subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=log,stderr=log).returncode
-            if code==0:
-                with lock:state.update(phase='COLLECTION' if mode in ('online','offline') else 'INDEXING')
-                script='catalog_index.py' if mode=='reindex' else 'data_collector.py'
-                args=['--offline','--all-versions'] if mode=='history' else ['--offline'] if mode=='offline' else []
-                if mode in ('online','offline') and airport:args+=['--airport',airport]
-                if SOURCE_FILE!='sources.json':args+=['--sources',str(ROOT/SOURCE_FILE),'--output',str(ROOT/OUTPUT_DIR)]
-                code=subprocess.run([sys.executable,str(ROOT/script)]+args,cwd=ROOT,stdout=log,stderr=log).returncode
-        with lock: state.update(exit_code=code)
-    except Exception as e:
-        with lock: state.update(error=str(e),exit_code=1)
-    finally:
-        with lock: state.update(running=False,phase=None)
 class Handler(BaseHTTPRequestHandler):
     def send(self,body,kind='application/json',status=200):
         if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False).encode()
         self.send_response(status); self.send_header('Content-Type',kind+'; charset=utf-8'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(body)
+    def ensure(self,force=False):
+        # Production server only. Tests may supply a separately controlled worker.
+        if getattr(self.server,'worker_enabled',False) and (force or time.monotonic()-getattr(self.server,'ensure_at',0)>30):
+            self.server.ensure_at=time.monotonic()
+            try:ensure_worker(ROOT/SOURCE_FILE,ROOT/OUTPUT_DIR);self.server.worker_error=None
+            except OSError as e:self.server.worker_error=str(e)
     def valid(self): return self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}'
     def do_GET(self):
         if not self.valid(): return self.send({},status=403)
@@ -93,29 +75,12 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.send((ROOT/'Calculator_preview.html').read_text(encoding='utf-8-sig').replace('__LOCAL_TOKEN__',TOKEN).encode('utf-8'),'text/html')
             except (OSError, UnicodeError) as e: return self.send({'error':str(e)},status=500)
         if self.path=='/api/status':
-            with lock: return self.send({**state,'elapsed_seconds':int(time.monotonic()-state['started_at']) if state['running'] and state['started_at'] is not None else None})
+            s=store().status()
+            if not s['stop_requested']:self.ensure()
+            s['worker_error']=getattr(self.server,'worker_error',None)
+            return self.send(s)
         if self.path=='/api/results':
-            with lock:
-                if state['running']: return self.send({'error':'running'},status=409)
-                try:
-                    folder=ROOT/OUTPUT_DIR; catalog=folder/'catalog.csv'; current=folder/'candidates.csv'
-                    report_file=folder/'report.json'; rpt=json.loads(report_file.read_text(encoding='utf-8-sig')) if report_file.is_file() else {}
-                    latest_inputs=[p.stat().st_mtime_ns for p in (current,folder/'archive_candidates.csv') if p.is_file()]
-                    fresh=catalog.is_file() and all(catalog.stat().st_mtime_ns>=t for t in latest_inputs)
-                    if fresh and (folder/'catalog_report.json').is_file():rpt['catalog']=json.loads((folder/'catalog_report.json').read_text(encoding='utf-8'))
-                    index=folder/'archive_index.json'
-                    rpt['archive_index']=json.loads(index.read_text(encoding='utf-8')) if index.is_file() else {'versions':[]}
-                    rpt['configured_sources']=sources()
-                    rpt['ocr_status']=ocr_status()
-                    action=folder/'document_action.json'
-                    rpt['document_action']=json.loads(action.read_text(encoding='utf-8')) if action.is_file() else None
-                    from data_collector import CANDIDATE_FIELDS
-                    selected=catalog if fresh else current
-                    contents=selected.read_text(encoding='utf-8-sig') if selected.is_file() else ';'.join(CANDIDATE_FIELDS)+'\n'
-                    from vvo_review import review_state
-                    rpt['vvo_ocr_reviews']=review_state(folder,contents) if fresh else []
-                    return self.send({'csv':contents,'report':rpt})
-                except (OSError,ValueError): return self.send({'error':'No valid results'},status=404)
+            return self.send(store().results() or empty_results())
         if urlsplit(self.path).path in ('/api/original','/api/label.png','/api/page.png'):
             # Serve only an inventoried, hash-verified original as an attachment, never render active HTML.
             try:
@@ -153,21 +118,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid() or self.headers.get('X-Local-Token')!=TOKEN: return self.send({},status=403)
         path=urlsplit(self.path).path
         if path=='/api/vvo-review':
-            from vvo_review import save_review
             try:
                 length=int(self.headers.get('Content-Length','0'))
                 if not 0<length<=4096:raise ValueError('Некорректный размер запроса')
                 request=json.loads(self.rfile.read(length))
-                with lock:
-                    if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
-                    save_review(ROOT/OUTPUT_DIR,request)
-                return self.send({'saved':True})
-            except (OSError,ValueError,TypeError) as e:
-                return self.send({'error':str(e)},status=400)
+                if not isinstance(request,dict):raise ValueError('Некорректный запрос')
+                job_id=store().enqueue('review','VVO',[request])
+                self.ensure(True);return self.send({'started':True,'job_id':job_id},status=202)
+            except Busy as e:return self.send({'error':str(e)},status=409)
+            except (OSError,ValueError,TypeError) as e:return self.send({'error':str(e)},status=400)
         if path in ('/api/import','/api/replay'):
-            from document_import import get_source,validate_upload
-            from data_collector import LIMIT
             try:
+                from document_import import get_source,validate_upload
+                from data_collector import LIMIT
                 q=parse_qs(urlsplit(self.path).query,keep_blank_values=True);airport=q['airport'][0];src=get_source(sources(),airport)
                 if path=='/api/import':
                     length=int(self.headers.get('Content-Length','0'))
@@ -175,26 +138,26 @@ class Handler(BaseHTTPRequestHandler):
                     body=self.rfile.read(length)
                     if len(body)!=length:raise ValueError('Файл получен не полностью')
                     url=q.get('url',[''])[0];name=q['name'][0];validate_upload(src,url,name,body)
-                    args=(airport,url,name,body)
+                    args=[url,name]
                 else:
                     digest=q['sha'][0]
                     if not re.fullmatch(r'[a-f0-9]{64}',digest):raise ValueError('Недопустимый SHA-256')
-                    args=(airport,digest)
+                    args=[digest];body=None
             except Exception as e:return self.send({'error':str(e)},status=400)
-            with lock:
-                if state['running']:return self.send({'error':'Обработка уже выполняется'},status=409)
-                state.update(running=True,exit_code=None,error=None,document_action=None,mode=path.rsplit('/',1)[1],airport=airport,phase='DOCUMENT',started_at=time.monotonic())
-            threading.Thread(target=run_document,args=(path.rsplit('/',1)[1],args),daemon=True).start()
-            return self.send({'started':True},status=202)
+            try:job_id=store().enqueue(path.rsplit('/',1)[1],airport,args,body)
+            except Busy as e:return self.send({'error':str(e)},status=409)
+            self.ensure(True);return self.send({'started':True,'job_id':job_id},status=202)
         if path not in ('/api/run/online','/api/run/offline','/api/run/reindex','/api/run/history'): return self.send({},status=404)
         airport=parse_qs(urlsplit(self.path).query).get('airport',[None])[0]
         if airport and (path not in ('/api/run/online','/api/run/offline') or airport not in {s['id'] for s in sources()}):
             return self.send({'error':'Неизвестный аэропорт или неверный режим'},status=400)
-        with lock:
-            if state['running']: return self.send({'error':'running'},status=409)
-            state.update(running=True,exit_code=None,error=None,document_action=None,mode=path.rsplit('/',1)[1],airport=airport,phase='TESTS',started_at=time.monotonic())
-        threading.Thread(target=run,args=(path.rsplit('/',1)[1],airport),daemon=True).start(); self.send({'started':True},status=202)
+        try:job_id=store().enqueue(path.rsplit('/',1)[1],airport)
+        except Busy as e:return self.send({'error':str(e)},status=409)
+        self.ensure(True);self.send({'started':True,'job_id':job_id},status=202)
 if __name__=='__main__':
     if '--international' in sys.argv:
         SOURCE_FILE='sources_international.json';OUTPUT_DIR='output_international';LOG_FILE='collector-international.log'
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()
+    try:ensure_worker(ROOT/SOURCE_FILE,ROOT/OUTPUT_DIR);worker_error=None
+    except OSError as e:worker_error=str(e)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.worker_enabled=True;server.worker_error=worker_error;server.ensure_at=time.monotonic(); url=f'http://127.0.0.1:{server.server_port}/'; print(url,flush=True); webbrowser.open(url); server.serve_forever()
+

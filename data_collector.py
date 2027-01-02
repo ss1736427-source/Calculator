@@ -349,8 +349,8 @@ def merge_candidates(path, incoming, fields):
 
 CANDIDATE_FIELDS=['airport','url','sha256','page','table_bbox','row','item','label','context','unit','rate','rate_raw','rate_kind','currency','vat','role','effective_date','document_effective_hint','row_note','conditions','status','calculable','service_code_hint','unit_code_hint','date_candidate','date_basis','date_state','document_scope_hint','extraction_method','row_bbox','rate_bbox','note_bbox','ocr_rate_confidence','ocr_review','ocr_backend','row_evidence_hash','observed_at','archive_only']
 
-def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args()
+def main(argv=None):
+    parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=ROOT/'output'); parser.add_argument('--sources',type=Path,default=ROOT/'sources.json'); parser.add_argument('--airport',type=str); parser.add_argument('--offline',action='store_true',help='Replay previously downloaded PDFs without network'); parser.add_argument('--ocr',action=argparse.BooleanOptionalAction,default=True,help='Extract Russian/English OCR table candidates for review'); parser.add_argument('--tessdata',type=str);parser.add_argument('--all-versions',action='store_true',help='Replay every archived version into separate archive files (offline only)');parser.add_argument('--workers',type=int,choices=range(1,5),default=1,help='Offline process count, 1..4'); args=parser.parse_args(argv)
     if args.all_versions and not args.offline:parser.error('--all-versions requires --offline')
     from ocr_support import locate_tessdata
     args.tessdata=locate_tessdata(args.tessdata)
@@ -381,4 +381,11 @@ def main():
     print('PUBLICATION BLOCKED; REVIEW candidates:',len(rows))
     print('RUN STATUS:',run_status)
     return 2 if not rows else 3 if run_status=='PARTIAL' else 0
-if __name__=='__main__': sys.exit(main())
+if __name__=='__main__':
+    from collector_service import worker_lock
+    probe=argparse.ArgumentParser(add_help=False);probe.add_argument('--output',type=Path,default=ROOT/'output')
+    opts,_=probe.parse_known_args()
+    with worker_lock(opts.output) as acquired:
+        if not acquired:sys.exit('Background collector active; use collector_service.py --request online/offline')
+        sys.exit(main())
+

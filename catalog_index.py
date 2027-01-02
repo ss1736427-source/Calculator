@@ -404,4 +404,8 @@ if __name__=='__main__':
     p.add_argument('--sources',type=Path)
     args=p.parse_args()
     configured=json.loads(args.sources.read_text(encoding='utf-8')) if args.sources else None
-    print(json.dumps(reindex(args.output,configured),ensure_ascii=False,indent=2))
+    from collector_service import worker_lock
+    with worker_lock(args.output) as acquired:
+        if not acquired:raise SystemExit('Background collector active; use collector_service.py --request reindex')
+        print(json.dumps(reindex(args.output,configured),ensure_ascii=False,indent=2))
+

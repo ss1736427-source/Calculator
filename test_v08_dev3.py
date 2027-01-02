@@ -76,7 +76,8 @@ class Dev3Tests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/'sources.json').write_text(json.dumps(CONFIG),encoding='utf-8')
-            with patch.object(local_ui,'ROOT',root),patch.object(local_ui,'state',{'running':False,'exit_code':None,'error':None,'document_action':None}):
+            with patch.object(local_ui,'ROOT',root):
+                from collector_service import process_pending
                 server=ThreadingHTTPServer(('127.0.0.1',0),local_ui.Handler)
                 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
                 def request(method,path,body=None,token=True):
@@ -91,6 +92,7 @@ class Dev3Tests(unittest.TestCase):
                     path='/api/import?'+urlencode({'airport':'VVO','url':'','name':'tariff.csv'})
                     self.assertEqual(request('POST',path,DATA,False)[0],403)
                     self.assertEqual(request('POST',path,DATA)[0],202)
+                    process_pending(local_ui.store(),root/'sources.json',root/'output')
                     for _ in range(100):
                         s=json.loads(request('GET','/api/status')[1])
                         if not s['running']:break
@@ -102,6 +104,7 @@ class Dev3Tests(unittest.TestCase):
                     digest=hashlib.sha256(DATA).hexdigest()
                     self.assertEqual(request('GET','/api/original?airport=VVO&sha='+digest),(200,DATA))
                     self.assertEqual(request('POST','/api/replay?airport=VVO&sha='+digest,b'')[0],202)
+                    process_pending(local_ui.store(),root/'sources.json',root/'output')
                     for _ in range(100):
                         s=json.loads(request('GET','/api/status')[1])
                         if not s['running']:break
@@ -118,3 +121,4 @@ class Dev3Tests(unittest.TestCase):
             with patch('data_collector.extract_pdf',return_value=([],[{'issue':'OCR_FAILED'}],[{'text':''}])):
                 parse_document(path,VVO,URL,digest,folder,True)
             self.assertEqual(json.loads((folder/(digest+'.evidence.json')).read_text()),old)
+

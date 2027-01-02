@@ -8,10 +8,7 @@ if errorlevel 1 (
  .venv\Scripts\python.exe -m pip install -r requirements.txt
  if errorlevel 1 goto fail
 )
-.venv\Scripts\python.exe ocr_support.py
-.venv\Scripts\python.exe -m unittest -v
-if errorlevel 1 goto fail
-.venv\Scripts\python.exe data_collector.py
+.venv\Scripts\python.exe collector_service.py --request online --wait %*
 set "RUN_EXIT=%errorlevel%"
 echo Exit code: %RUN_EXIT%
 echo Results: output\report.json and output\candidates.csv
@@ -21,3 +18,4 @@ exit /b %RUN_EXIT%
 echo Setup or tests failed. Install Python 3 and check Internet.
 pause
 exit /b 1
+

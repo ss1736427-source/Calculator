@@ -6,8 +6,9 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-.venv\Scripts\python.exe catalog_index.py
+.venv\Scripts\python.exe collector_service.py --request reindex --wait
 set "INDEX_EXIT=%ERRORLEVEL%"
 echo Catalog: output\catalog.csv
 pause
 exit /b %INDEX_EXIT%
+

@@ -38,7 +38,7 @@ article,section,aside,#view{min-width:0} pre{white-space:pre-wrap;overflow-wrap:
 @media(min-width:1001px){.flight-workspace{grid-template-columns:minmax(0,1.75fr) minmax(245px,1fr)}.flight-workspace .flight-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(pointer:coarse){.cascade-panel button{min-height:44px}}
 @media(max-width:600px){.flight-workspace .flight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-</style><header><h1><b>BlueSky</b> Calculator</h1><small>v0.9-dev5 · тестовый режим</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><div class="service-picker"><select id="serviceSelect" aria-label="Выбор услуги по прейскуранту" hidden><option value="">Все услуги</option></select><input id="search" type="search" placeholder="Поиск услуги" aria-label="Поиск по названию, разделу и номеру пункта"></div><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Импорт отчёта JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script id="tariff-engine">
+</style><header><h1><b>BlueSky</b> Calculator</h1><small>v0.9-dev6 · тестовый режим</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><div class="service-picker"><select id="serviceSelect" aria-label="Выбор услуги по прейскуранту" hidden><option value="">Все услуги</option></select><input id="search" type="search" placeholder="Поиск услуги" aria-label="Поиск по названию, разделу и номеру пункта"></div><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Импорт отчёта JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script id="tariff-engine">
 /* BlueSky v0.8-dev4. Deterministic TEST-only selection and decimal arithmetic. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BlueSkyTariff=api;})(typeof globalThis==='object'?globalThis:this,function(){
 'use strict';
@@ -248,7 +248,7 @@ return {SERVICES,ROUTES,CONSUMERS,plan,quote,compare,validDate,routesForAirport}
 });
 </script>
 <script>
-const $=id=>document.getElementById(id),tabs=['Обзор','Тарифы','Архив','Аналитика','Расчёт рейса','Источники','Контроль данных','Настройки'];let rows=[],report=null,tab=1,selected=null,demo=false,rawRows=[],dataOrigin='Не загружены',importedReport=null,demoSnapshot=null,jobRunning=false,jobPoll=null,datasetEpoch=0;const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const num=x=>{
+const $=id=>document.getElementById(id),tabs=['Обзор','Тарифы','Архив','Аналитика','Расчёт рейса','Источники','Контроль данных','Настройки'];let snapshotRevision=null;let rows=[],report=null,tab=1,selected=null,demo=false,rawRows=[],dataOrigin='Не загружены',importedReport=null,demoSnapshot=null,jobRunning=false,jobPoll=null,datasetEpoch=0;const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const num=x=>{
   const m=/^(-?)(\d+)(?:[.,](\d+))?$/.exec(String(x));
   if(!m)return String(x);
   const whole=m[2].length<5?m[2]:m[2].replace(/\B(?=(\d{3})+(?!\d))/g,'\u00a0');
@@ -317,7 +317,8 @@ const urlLink=(url,label)=>{try{let u=new URL(url);if(['http:','https:'].include
 const originalLink=(a,sha)=>location.protocol==='http:'&&/^[a-f0-9]{64}$/.test(sha||'')?`<a href="/api/original?airport=${encodeURIComponent(a)}&amp;sha=${sha}">Скачать оригинал</a>`:'';
 let tariffFilter='current',archiveFilter='all',serviceChoice='';
 let liveVvoReviews=[];
-function setRows(r,d,reviews=[]){
+function setRows(r,d,reviews=[],preserve=false){
+  const oldId=preserve?selected?.catalog_id:null;
   const previous=$('airport').value;
   rawRows=r;liveVvoReviews=reviews;
   const approved=new Map(reviews.filter(v=>v.verified_at).map(v=>[v.id,v]));
@@ -326,7 +327,7 @@ function setRows(r,d,reviews=[]){
     if(!v||v.sha256!==row.sha256||v.item!==row.item||v.rate_raw!==row.rate_raw)return row;
     return {...row,ocr_verified:true,vvo_rule:v.rule,rate:v.rate,rate_kind:v.unit==='PERCENT'?'PERCENT':'NUMERIC',currency:'RUB'};
   });
-  demo=d;selected=null;referenceTarget=null;referenceTrail=[];
+  demo=d;selected=oldId?rows.find(r=>r.catalog_id===oldId)||null:null;referenceTarget=null;referenceTrail=[];
   $('airport').innerHTML='<option value="">Все аэропорты</option>'+airportOptions().map(a=>`<option value="${esc(a)}">${esc(a)} · ${esc(sourceConfig(a)?.name||names[a]||a)}</option>`).join('');
   $('airport').value=airportOptions().includes(previous)?previous:'';
   if(previous!==$('airport').value)resetService();
@@ -868,13 +869,13 @@ if(tab===1&&selected)renderReferences();attachFlight()}
 
 $('load').onclick=()=>$('file').click();$('reportBtn').onclick=()=>$('reportFile').click();
 $('file').onchange=async e=>{try{
-  const f=e.target.files[0];if(!f||jobRunning)return;
-  const parsed=csv(await f.text());if(jobRunning)return;
+  const f=e.target.files[0];if(!f)return;
+  const parsed=csv(await f.text());
   datasetEpoch++;report=null;importedReport=null;demoSnapshot=null;dataOrigin='Импорт CSV: '+f.name;resetService();docFilter=null;setRows(parsed,false);
 }catch(x){alert(x.message)}finally{e.target.value=''}};
 $('reportFile').onchange=async e=>{try{
-  const f=e.target.files[0];if(!f||jobRunning)return;
-  const parsed=JSON.parse(await f.text());if(jobRunning)return;
+  const f=e.target.files[0];if(!f)return;
+  const parsed=JSON.parse(await f.text());
   if(!parsed||!Array.isArray(parsed.sources)||!parsed.sources.every(x=>typeof x.airport==='string'&&Array.isArray(x.events)))throw Error('Ожидается отчёт коллектора с журналом sources');
   importedReport=parsed;tab=6;render();
 }catch(x){alert(x.message)}finally{e.target.value=''}};
@@ -882,7 +883,6 @@ $('airport').onchange=()=>{docFilter=null;resetService();selected=null;reference
 $('serviceSelect').onchange=()=>{serviceChoice=$('serviceSelect').value;$('search').value='';selected=null;render()};
 $('search').oninput=()=>{selected=null;referenceTarget=null;referenceTrail=[];render()};$('date').onchange=render;
 $('demo').onclick=()=>{
-  if(jobRunning)return;
   datasetEpoch++;resetService();docFilter=null;
   if(demo){
     const snapshot=demoSnapshot;demoSnapshot=null;
@@ -897,13 +897,20 @@ $('demo').onclick=()=>{
 setRows([],false);
 
 const controls=document.createElement('div');controls.className='tools';controls.innerHTML='<button id="online">Сбор ONLINE</button><button id="offline">Повтор OFFLINE</button><button id="reindex">Переиндексация</button><button id="refresh">Получить результаты</button><span id="job"></span>';document.querySelector('article').prepend(controls);
-async function refresh(){
+async function refresh(automatic=false){
   const epoch=datasetEpoch;
-  const r=await fetch('/api/results');if(r.status===409)throw Error('Обработка ещё выполняется');if(!r.ok)throw Error('Нет доступных результатов');
+  const r=await fetch('/api/results');if(!r.ok)throw Error('Нет доступных результатов');
   const d=await r.json();if(!d.report||typeof d.csv!=='string')throw Error('Некорректный результат сервера');
   const parsed=csv(d.csv);
-  if(epoch!==datasetEpoch||jobRunning)return;
-  report=d.report;dataOrigin=intlMode()?'Зарубежные аэропорты · проверка источников':'Локальный каталог';demoSnapshot=null;setRows(parsed,false,report.vvo_ocr_reviews||[])
+  if(epoch!==datasetEpoch)return;
+  if(automatic&&(demo||dataOrigin.startsWith('Импорт CSV')))return;
+  if(automatic&&d.revision!=null&&d.revision===snapshotRevision)return;
+  if(d.revision!=null&&snapshotRevision!=null&&d.revision<snapshotRevision)return;
+  snapshotRevision=d.revision??null;
+  report=d.report;dataOrigin=intlMode()?'Зарубежные аэропорты · проверка источников':'Локальный каталог';
+  if(d.published_at)dataOrigin+=' · снимок '+new Date(d.published_at*1000).toLocaleString('ru-RU');
+  else if(d.revision===null)dataOrigin+=' · первое обновление ожидается';
+  demoSnapshot=null;setRows(parsed,false,report.vvo_ocr_reviews||[],true)
 }
 async function updateVvoReview(button,id,action){
   const row=liveVvoReviews.find(v=>v.id===id);
@@ -915,12 +922,12 @@ async function updateVvoReview(button,id,action){
     const res=await fetch('/api/vvo-review',{method:'POST',headers:{'X-Local-Token':'__LOCAL_TOKEN__','Content-Type':'application/json'},body:JSON.stringify(body)});
     if(!res.ok)throw Error((await res.json()).error||'Сверка не сохранена');
     vvoReviewOpen=true;
-    await refresh();
-  }catch(error){$('vvoReviewMessage-'+id).textContent=error.message}
+    await waitJob(res);
+  }catch(error){const message=$('vvoReviewMessage-'+id);if(message)message.textContent=error.message;else $('job').textContent=error.message}
   finally{button.disabled=false}
 }
 function syncJobControls(){
-  for(const id of ['online','offline','reindex','refresh','demo','load','reportBtn','history','manualSubmit']){
+  for(const id of ['online','offline','reindex','history','manualSubmit']){
     const b=$(id);if(b)b.disabled=jobRunning||!!jobPoll;
   }
   document.querySelectorAll('[data-replay-sha],[data-offline-airport],[data-vvo-confirm],[data-vvo-revoke]').forEach(b=>b.disabled=jobRunning||!!jobPoll);
@@ -933,12 +940,19 @@ async function status(){
     const r=await fetch('/api/status');if(!r.ok)throw Error('Статус недоступен');
     const s=await r.json();if(typeof s.running!=='boolean')throw Error('Некорректный статус');
     jobRunning=s.running;syncJobControls();
-    const phase=({TESTS:'Самопроверка',COLLECTION:'Сбор / извлечение и каталог',INDEXING:'Переиндексация',DOCUMENT:'Обработка оригинала'})[s.phase]||'Обработка';
+    const phase=({QUEUED:'В очереди',STARTING:'Запуск сборщика',TESTS:'Самопроверка',COLLECTION:'Сбор / извлечение и каталог',INDEXING:'Переиндексация',DOCUMENT:'Обработка оригинала'})[s.phase]||'Обработка';
     const target=s.airport||'Все аэропорты';
     const seconds=Math.max(0,Number(s.elapsed_seconds)||0);
     const elapsed=Math.floor(seconds/60)+' мин '+String(seconds%60).padStart(2,'0')+' с';
     const completed=s.error||(s.document_action?(s.document_action.candidates?'Оригинал сохранён · '+s.document_action.candidates+' строк на сверке':'Оригинал сохранён · ставки не извлечены'):s.exit_code===null?'Готов':s.exit_code===3?'PARTIAL · сбор завершён частично':s.exit_code===2?'Нет новых кандидатов':s.exit_code===0?'Обработка завершена':'Ошибка / код '+s.exit_code);
-    $('job').textContent=s.running?phase+' · '+target+' · '+elapsed:completed+(s.mode&&s.airport?' · '+s.airport:'');
+    const stamp=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
+    $('job').textContent=(s.running?'Фоновое обновление · '+phase+' · '+target+' · '+elapsed:completed+(s.mode&&s.airport?' · '+s.airport:''))+
+      (s.snapshot_at?' · Снимок '+stamp(s.snapshot_at):' · Нет сохранённого снимка')+
+      (s.next_update_at?' · Следующий сбор '+stamp(s.next_update_at):'');
+    if(s.worker_error)$('job').textContent+=' · Ошибка запуска сборщика: '+s.worker_error;
+    if(s.stop_requested&&!s.running)$('job').textContent+=' · Сборщик остановлен';
+    if(s.last_attempt)$('job').title='Последняя попытка ONLINE: '+stamp(s.last_attempt)+' · '+({0:'завершена',1:'ошибка',2:'нет новых кандидатов',3:'частично'}[s.last_online_code]||'выполняется / ранее сохранена')+' · Последний полный успешный сбор: '+stamp(s.last_success);
+    if(!demo&&!dataOrigin.startsWith('Импорт CSV')&&s.snapshot_revision!=null&&s.snapshot_revision!==snapshotRevision)await refresh(true);
     return s
   }catch(e){$('job').textContent='Связь с локальным сервером потеряна · повтор запроса';return null}
 }
@@ -948,7 +962,7 @@ function pollJob(){
     let failures=0;
     for(;;){
       const s=await status();
-      if(s){failures=0;if(!s.running){if(!s.error&&[0,2,3,null].includes(s.exit_code))await refresh();return}}
+      if(s){failures=0;if(!s.running){if(!s.error&&[0,2,3,null].includes(s.exit_code)&&s.snapshot_revision==null)await refresh(true);return s}}
       else if(++failures>=5){$('job').textContent='Нет связи с сервером · обновите страницу после восстановления';return}
       await new Promise(r=>setTimeout(r,1500));
     }
@@ -957,7 +971,7 @@ function pollJob(){
 }
 async function waitJob(r){
   if(!r.ok){let detail=await r.json().catch(()=>({}));if(r.status===409){await pollJob();return}throw Error(detail.error||'Запуск отклонён')}
-  jobRunning=true;syncJobControls();await pollJob();
+  jobRunning=true;syncJobControls();const s=await pollJob();if(s?.error)throw Error(s.error);
 }
 async function start(mode,airport=''){
   if(jobRunning||jobPoll)return;
@@ -972,5 +986,10 @@ async function importManual(){
   }catch(e){$('job').textContent=e.message}
 }
 async function replayOriginal(a,sha){try{await waitJob(await fetch('/api/replay?airport='+encodeURIComponent(a)+'&sha='+encodeURIComponent(sha),{method:'POST',headers:{'X-Local-Token':'__LOCAL_TOKEN__'}}))}catch(e){$('job').textContent=e.message}}
-$('online').onclick=()=>start('online',$('airport').value);$('offline').onclick=()=>start('offline',$('airport').value);$('reindex').onclick=()=>start('reindex');$('refresh').onclick=()=>refresh().catch(e=>$('job').textContent=e.message);syncJobControls();if(location.protocol==='http:'){jobRunning=true;syncJobControls();pollJob()}else $('job').textContent='Запустите START_UI_WINDOWS.bat';
+$('online').onclick=()=>start('online',$('airport').value);$('offline').onclick=()=>start('offline',$('airport').value);$('reindex').onclick=()=>start('reindex');$('refresh').onclick=()=>refresh().catch(e=>$('job').textContent=e.message);syncJobControls();if(location.protocol==='http:'){
+  jobRunning=true;syncJobControls();
+  refresh(true).catch(e=>$('job').textContent=e.message);
+  pollJob();
+  if(typeof window!=='undefined')setInterval(async()=>{if(!jobPoll){const s=await status();if(s?.running)pollJob()}},10000);
+}else $('job').textContent='Запустите START_UI_WINDOWS.bat';
 </script></html>
