@@ -173,3 +173,61 @@ class CellReadTests(unittest.TestCase):
             path.write_text(json.dumps(ev),encoding='utf-8')
             with self.assertRaises(ValueError):
                 label_image(Path(tmp),digest,data,1,1)
+
+    def test_compact_crop_preserves_printed_marks(self):
+        im=Image.new('L',(400,250),255)
+        pen=ImageDraw.Draw(im)
+        pen.rectangle((150,90,160,119),fill=0)
+        pen.rectangle((165,115,169,119),fill=0)
+        pen.rectangle((174,90,184,119),fill=0)
+        pen.rectangle((190,80,194,88),fill=0)
+        cropped=labels.compact_crop(im)
+        self.assertEqual(cropped.size,(51,46))
+        self.assertEqual(sum(p<175 for p in cropped.getdata()),sum(p<175 for p in im.getdata()))
+        self.assertIsNone(labels.compact_crop(Image.new('L',(80,80),255)))
+
+    def test_compact_amount_rejects_conflict_formula_and_blank(self):
+        cut=Image.new('L',(110,50),255)
+        pen=ImageDraw.Draw(cut)
+        for x in (4,19,45,60):
+            pen.rectangle((x,8,x+9,37),fill=0)
+        pen.rectangle((34,34,37,37),fill=0)
+        with patch.object(labels,'read_digits',return_value='55.71'):
+            for readings,want in [(['55.71','55.71','55.71'],'55.71'),
+                                  (['55.71','55.71','55.21'],''),
+                                  (['55.71','55.71','-55.71'],''),
+                                  (['55.71','50%','55.71'],''),
+                                  (['55.71','55.71',''],'55.71')]:
+                with patch.object(labels,'optical_read',side_effect=readings):
+                    self.assertEqual(labels.compact_amount(cut,''),want)
+        self.assertEqual(labels.compact_amount(Image.new('L',(100,50),255),''),'')
+
+    def test_distant_dust_not_a_printed_note(self):
+        cut=Image.new('L',(500,400),255)
+        pen=ImageDraw.Draw(cut)
+        for x in (100,120,160,180):
+            pen.rectangle((x,100,x+10,129),fill=0)
+        pen.rectangle((145,125,149,129),fill=0)
+        pen.rectangle((420,320,421,321),fill=0)
+        self.assertLess(labels.numeric_crop(cut).height,50)
+        # A nearby superscript or a full-size remote note must be retained.
+        pen.rectangle((200,82,206,93),fill=0)
+        self.assertGreater(labels.numeric_crop(cut).height,200)
+
+    def test_stitch_requires_every_printed_line(self):
+        cut=Image.new('L',(200,120),255)
+        pen=ImageDraw.Draw(cut)
+        pen.rectangle((20,15,170,39),fill=0)
+        pen.rectangle((20,65,170,89),fill=0)
+        old='Aас = = parole'
+        with patch.object(labels,'optical_read',side_effect=['Первая строка','Совершенно иной текст','12345']), \
+             patch.object(labels,'compact_line_read',side_effect=[('Первая строка',True),('',False)]):
+            self.assertEqual(labels.compact_label_retry(cut,old,'CHECK','','rus+eng',True),(old,'CHECK'))
+
+    def test_numeric_unit_with_printed_quantity(self):
+        cut=Image.new('L',(200,60),255)
+        s='долларов США/сутки/USD per 24 hours'
+        with patch.object(labels,'optical_read',side_effect=[s,s]):
+            self.assertEqual(labels.compact_unit_retry(cut,''),s)
+        with patch.object(labels,'optical_read',side_effect=[s,s.replace('24','12')]):
+            self.assertEqual(labels.compact_unit_retry(cut,''),'')

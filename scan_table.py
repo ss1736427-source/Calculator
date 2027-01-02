@@ -647,7 +647,7 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
         adjusted=[r.copy() for r in rows]
         label_audit={}
         try:
-            read_descriptions(adjusted,cells,xs,first,image[1],tessdata,hdr,label_audit)
+            read_descriptions(adjusted,cells,xs,first,image[1],tessdata,hdr,label_audit,source_page=page)
         except (OSError,ValueError,TypeError,RuntimeError) as exc:
             audit['label_error']=str(exc)
         else:

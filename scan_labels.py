@@ -14,8 +14,8 @@ def spans(mask):
     return np.flatnonzero(np.diff(np.r_[False,mask,False])).reshape(-1,2).tolist()
 
 
-def read_digits(pixels, pattern):
-    values = [read_at_threshold(pixels, t) for t in (165, 170, 180, 190, 200, 215)]
+def read_digits(pixels, pattern, thresholds=(165, 170, 180, 190, 200, 215)):
+    values = [read_at_threshold(pixels, t) for t in thresholds]
     choices = {s for s in values if re.fullmatch(pattern,s)}
     if len(choices)==1:
         chosen = choices.pop()
@@ -108,6 +108,24 @@ def view_for(image,xs,c,j):
     if right-left<=20 or c['y1']-c['y0']<=20:
         return None
     return image.crop((left+5,c['y0']+5,right-5,c['y1']-5))
+
+
+def original_cell(page,c,j):
+    """Second optical view from unrotated original PDF coordinates, only inside
+    the existing cell rectangle. No new line or table location is inferred."""
+    if page is None:
+        return None
+    import pymupdf
+    from scan_table import DPI
+    try:
+        box=pymupdf.Rect(c['cells'][j]['bbox'])
+        inset=box+(2,2,-2,-2)
+        if inset.is_empty or inset.width*inset.height*(DPI/72)**2>1_600_000:
+            return None
+        pix=page.get_pixmap(dpi=DPI,clip=inset,colorspace=pymupdf.csGRAY,alpha=False)
+        return Image.frombytes('L',(pix.width,pix.height),pix.samples)
+    except (OSError,ValueError,TypeError,RuntimeError,KeyError,IndexError):
+        return None
 
 
 def model_list(s):
@@ -228,6 +246,342 @@ def read_column(crops, primary, tessdata, language, vocabulary=None):
     return results
 
 
+
+def compact_crop(crop):
+    """Remove only unprinted margins: retain raised notes, signs and punctuation.
+
+    Cell boundaries were already determined on the page. A compact view avoids
+    page segmentation interpreting the empty area as additional text columns.
+    """
+    a=np.asarray(crop)
+    yy,xx=np.where(a<175)
+    if len(xx)<8:
+        return None
+    return crop.crop((max(0,int(xx.min())-3),max(0,int(yy.min())-3),
+                      min(crop.width,int(xx.max())+4),min(crop.height,int(yy.max())+4)))
+
+
+def optical_read(crop,tessdata,language,scale=1.6,threshold=None,*,words=False):
+    from PIL import ImageOps
+    from scan_table import read_words_embedded,text_of
+    im=compact_crop(crop)
+    if im is None or im.width*im.height*scale*scale>5_000_000:
+        return [] if words else ''
+    # Keep coordinates in the original compact view for optical splitting.
+    view=im.resize((max(1,round(im.width*scale)),max(1,round(im.height*scale))),Image.Resampling.LANCZOS)
+    if threshold:
+        view=view.point(lambda p: 0 if p<threshold else 255)
+    tokens=read_words_embedded(ImageOps.expand(view,border=24,fill=255),tessdata,language)
+    if words:
+        return [dict(w,box=[(v-24)/scale for v in w['box']]) for w in tokens]
+    return text_of(tokens)
+
+
+def physical_lines(crop):
+    """Separate occupied bands; join close diacritics before cutting."""
+    view=compact_crop(crop)
+    if view is None:
+        return []
+    runs=[]
+    for a,b in spans((np.asarray(view)<180).sum(axis=1)>1):
+        if runs and a-runs[-1][1]<=7:
+            runs[-1][1]=b
+        else:
+            runs.append([a,b])
+    # Don't silently discard an extra printed line, small superscript or note.
+    if not runs or len(runs)>18 or any(b-a<8 for a,b in runs):
+        return []
+    return [view.crop((0,max(0,a-3),view.width,min(view.height,b+3))) for a,b in runs]
+
+
+def _letters(s,lang):
+    return sum(bool(re.fullmatch('[а-яёА-ЯЁ]' if lang=='rus' else '[a-zA-Z]',c)) for c in s)
+
+
+def _pure(s,lang):
+    n=_letters(s,lang)
+    return n>=2 and n>=.85*(_letters(s,'rus')+_letters(s,'eng'))
+
+
+def bilingual_prefix_noise(s):
+    """Retry a Latin lowercase word embedded in an otherwise Russian half.
+    Brands/identifiers may be legitimate: this is never a replacement rule.
+    """
+    ru,sep,_=s.partition('/')
+    return bool(sep and _letters(ru,'rus')>=12 and re.search(r'(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])',ru))
+
+
+def _noise(s):
+    # Read quality, not a linguistic model. Equipment IDs may contain digits.
+    return (3*bool(suspicious(s))+
+            sum(bool(re.search('[а-яёА-ЯЁ]',w) and re.search('[a-zA-Z]',w)) for w in re.split(r'[\s/]+',s))*2+
+            len(re.findall(r'[=^|{}?\[\]$\\]',s))+
+            2*len(re.findall(r'(?<!\w)(?:[A-Za-z]{1,2}|[а-яё]{1,2})\s+[=^|]',s)))
+
+
+def _close(a,b):
+    # Compare readings with different wrapping. This is only a similarity
+    # vote; the chosen result still has to be a complete observed string.
+    x,y=(re.sub(r'\s+','',v.casefold()) for v in (a,b))
+    return bool(x and y and quantities(x)==quantities(y) and
+                SequenceMatcher(None,x,y,autojunk=False).ratio()>=.91)
+
+
+def split_optical_language(line,tessdata,english_words,*,unit=False):
+    """A slash observed in OCR is a *candidate* boundary, not a text recipe.
+    Both non-overlapping pixel fragments must independently agree twice.
+    """
+    im=compact_crop(line)
+    if im is None:
+        return ''
+    ink=np.asarray(im)<175
+    runs=spans(ink.any(axis=0))
+    gaps=[(b+c)//2 for (_,b),(c,_) in zip(runs,runs[1:]) if c>b]
+    attempts=[]
+    for w in english_words:
+        v=w['text']
+        for k,ch in enumerate(v):
+            if ch!='/' or k<2 or k>=len(v)-2 or not re.match('[A-Za-z]{2}',v[k+1:]):
+                continue
+            x,_,r,_=w['box']
+            if unit and v[k+1:].upper()!='USD':
+                continue
+            estimate=x+(r-x)*(k+.5)/len(v)
+            candidates=sorted((g for g in gaps if abs(g-estimate)<=max(22,(r-x)*.15)),key=lambda g:abs(g-estimate))
+            attempts.extend(candidates[:6])
+    for x in dict.fromkeys(attempts[:10]):
+        if not 20<x<im.width-20:
+            continue
+        left,right=im.crop((0,0,x,im.height)),im.crop((x,0,im.width,im.height))
+        l=optical_read(left,tessdata,'rus',1.65)
+        r=optical_read(right,tessdata,'eng',1.65)
+        if not (_pure(l,'rus') and _pure(r,'eng') and (l.endswith('/') or r.startswith('/'))):
+            continue
+        if l.endswith('/') and r.startswith('/'):
+            continue
+        if not re.match(r'^/?[A-Za-z]',r):
+            continue
+        l2=optical_read(left,tessdata,'rus',2.05,195)
+        r2=optical_read(right,tessdata,'eng',2.05,195)
+        if l!=l2 or not (r==r2 or re.sub(r'\s+','',r)==re.sub(r'\s+','',r2)):
+            continue
+        if r!=r2:
+            third=optical_read(right,tessdata,'eng',1.3)
+            r=third if third in (r,r2) else max((r,r2),key=lambda v:v.count(' '))
+        combined=l+r
+        if unit and not re.fullmatch(r'долларов США/[а-яё][а-яё./ ]*/\s*USD',combined):
+            continue
+        return combined
+    return ''
+
+
+def compact_line_read(line,tessdata,bilingual,models=False):
+    from scan_table import text_of
+    if models:
+        a=optical_read(line,tessdata,'eng',1.6)
+        b=optical_read(line,tessdata,'eng',2)
+        return (a, a==b) if _close(a,b) else ('',False)
+    lang='rus+eng' if bilingual else 'rus'
+    a=optical_read(line,tessdata,lang,1.5)
+    b=optical_read(line,tessdata,lang,1.9,190)
+    if a and a==b and not _noise(a) and not (bilingual and '/' in a):
+        return a,True
+    if bilingual:
+        en_words=optical_read(line,tessdata,'eng',1.65,words=True)
+        en=text_of(en_words)
+        # Try a real physical language boundary even if one mixed pass looks plausible.
+        if '/' in en and any('/' in x for x in (a,b)):
+            split=split_optical_language(line,tessdata,en_words)
+            if split:
+                return split,True
+        ru=optical_read(line,tessdata,'rus',1.65)
+        for val,lang in ((ru,'rus'),(en,'eng')):
+            if not _pure(val,lang) or _noise(val):
+                continue
+            # A pure-language read must agree with at least one multilingual
+            # observation. Never choose a Cyrillic transliteration of English.
+            if _close(val,a) or _close(val,b):
+                confirm=optical_read(line,tessdata,lang,2,195)
+                if confirm==val:
+                    return val,True
+    if a and a==b:
+        return a,not _noise(a)
+    if _close(a,b):
+        return min((a,b),key=_noise),False
+    return '',False
+
+
+def compact_label_retry(crop,old,state,tessdata,language,bilingual):
+    """Recover severely damaged descriptions by compact and line reading.
+    Original accepted text is retained unless the new optical evidence is stronger.
+    The method never supplies a word from another row or a tariff dictionary.
+    """
+    view=compact_crop(crop)
+    if view is None:
+        return old,state
+    langs=[language,language,'eng+rus' if bilingual else language]
+    readings=[optical_read(view,tessdata,l,m,t) for l,m,t in zip(langs,(1.15,1.85,1.55),(None,195,None))]
+    # A model list may look like arbitrary Latin fragments in the page read.
+    # Detect the pattern only in readings of this very cell.
+    models=any(model_list(v) and _letters(v,'rus')<12 for v in readings)
+    if models:
+        readings.extend(optical_read(view,tessdata,'eng',m,t) for m,t in ((1.5,None),(1.85,None)))
+    options=[v for v in readings if v]
+    if not options:
+        return old,state
+    bands=physical_lines(view)
+    # Whole-cell readings can all miss a line or swap the order of tokens.
+    # The per-line result is eligible only when every band was read.
+    byline=[compact_line_read(v,tessdata,bilingual,models) for v in bands] if (1<len(bands)<=12 and (bilingual or _noise(old))) else []
+    stitched=' '.join(v for v,_ in byline) if byline and all(v for v,_ in byline) else ''
+    if stitched:
+        options.append(stitched)
+    # Require two optical observations of the relevant text and quantities.
+    # A completely re-read line sequence is also independently supported.
+    ranked=[]
+    for v in dict.fromkeys(options):
+        support=sum(_close(v,x) for x in options)
+        exact=options.count(v)>=2 or (v==stitched and all(ok for _,ok in byline))
+        if support<2 and not exact and v!=stitched:
+            continue
+        ranked.append((v,exact,support))
+    if not ranked:
+        return old,state
+    def score(el):
+        v,exact,support=el
+        return (int(models and model_list(v) and _pure(v,'eng')),
+                int(v==stitched and all(ok for _,ok in byline)), -_noise(v),
+                int(v==stitched), int(exact),support,len(v))
+    best,exact,_=max(ranked,key=score)
+    # Don't overwrite a plausible existing line on a weak punctuation/word vote.
+    broken=(_noise(old)>_noise(best) or len(best)>max(12,len(old)*1.30) or
+            (models and model_list(best) and not model_list(old)) or
+            (state=='CHECK' and best==stitched and (all(ok for _,ok in byline) or
+             SequenceMatcher(None,old,best,autojunk=False).ratio()<.97)))
+    if old!=best and not broken:
+        return old,state
+    if len(best)<len(old)*.78 and not (_noise(old)>=_noise(best)+4):
+        return old,state
+    if old==best:
+        return old,state
+    return best,'AGREED' if exact and not _noise(best) and quantities(best)==quantities(old) else 'CHECK'
+
+
+def compact_unit_retry(crop,tessdata):
+    """Read the printed unit on both sides of the physical language boundary.
+    A known currency is not permission to invent its unit or translate it.
+    """
+    from scan_table import text_of
+    pattern=r'долларов США/[а-яё][а-яё./ ]*/\s*USD\s+per [A-Za-z0-9][A-Za-z0-9 .-]*'
+    full=[optical_read(crop,tessdata,'rus+eng',m,t) for m,t in ((1.2,None),(1.8,195))]
+    if full[0]==full[1] and re.fullmatch(pattern,full[0]):
+        return full[0]
+    lines=physical_lines(crop)
+    if not 2<=len(lines)<=4:
+        return ''
+    values=[]
+    for line in lines:
+        words=optical_read(line,tessdata,'eng',1.65,words=True)
+        en=text_of(words)
+        candidate=''
+        if '/USD' in en.replace(' ',''):
+            candidate=split_optical_language(line,tessdata,words,unit=True)
+        if not candidate:
+            # All characters of an independent line must be read twice.
+            if re.fullmatch(r'(?:USD\s+)?per [A-Za-z0-9][A-Za-z0-9 .-]*|USD',en):
+                if en==optical_read(line,tessdata,'eng',2,195):
+                    candidate=en
+            else:
+                ru=optical_read(line,tessdata,'rus',1.65)
+                if ru==optical_read(line,tessdata,'rus',2,195) and re.fullmatch(r'[а-яёА-ЯЁ./ ]+',ru):
+                    candidate=ru
+        if not candidate:
+            return ''
+        values.append(candidate)
+    v=' '.join(values)
+    return v if re.fullmatch(pattern,v) else ''
+
+
+def numeric_crop(crop):
+    """Keep the one monetary text band, including baseline punctuation.
+    Reject multiple printed bands; remove only tiny, remote scan specks.
+    """
+    view=compact_crop(crop)
+    if view is None:
+        return None
+    ink=np.asarray(view)<175
+    runs=spans(ink.any(axis=1))
+    if not runs:
+        return None
+    a,b=max(runs,key=lambda t:t[1]-t[0])
+    h=b-a
+    if h<12:
+        return None
+    for y,z in runs:
+        if (y,z)==(a,b):
+            continue
+        # A nearby note, decimal point or sign is not scanner dust.
+        if (min(abs(z-a),abs(y-b))<3*h or z-y>h*.20 or
+                ink[y:z].sum()>max(8,ink[a:b].sum()*.01) or
+                np.count_nonzero(ink[y:z].any(axis=0))>h*.25):
+            return view
+    return compact_crop(view.crop((0,max(0,a-3),view.width,min(view.height,b+3))))
+
+
+def compact_amount(crop,tessdata):
+    """Re-read explicit decimal amount; a real sign, range or percentage
+    cannot be discarded by the glyph reader. Require independent glyph and
+    two complete OCR observations, with no different valid amount.
+    """
+    view=numeric_crop(crop)
+    if view is None:
+        return ''
+    glyph=read_digits(np.asarray(view),r'\d{1,8}\.\d{2}',(165,170,180,190,195,200,215))
+    if not glyph or sum(decimal_dot(view,t) for t in (180,190,195,200,215))<2:
+        return ''
+    # Detect a physical leading minus or equality glyph, which must not be
+    # interpreted as dirt even when Tesseract omits it.
+    ink=np.asarray(view)<180
+    chunks=spans(ink.any(axis=0))
+    if chunks:
+        a,b=chunks[0]
+        ys=np.flatnonzero(ink[:,a:b].any(axis=1))
+        if len(ys) and b-a>=5 and b-a>1.8*(ys[-1]-ys[0]+1):
+            return ''
+    readings=[optical_read(view,tessdata,'eng',m,t) for m,t in ((1.2,None),(2,None),(1.7,195))]
+    values=[canonical_numeric(s,'AMOUNT') for s in readings]
+    if values.count(glyph)<2 and set(values)-{''}<={glyph}:
+        readings.extend(optical_read(view,tessdata,'eng',m,t) for m,t in ((1.05,210),(2.3,None),(1.4,180)))
+        values=[canonical_numeric(s,'AMOUNT') for s in readings]
+    # A recognized explicit sign/percent/formula is a competing interpretation.
+    if any(re.search(r'[-−–+%=/]',s) for s in readings):
+        return ''
+    return glyph if values.count(glyph)>=2 and set(values)-{''}=={glyph} else ''
+
+
+def compact_repairs(rows,cells,xs,start,image,tessdata,hdr,replace,source_page=None):
+    from tariff_parser import item_id
+    col=hdr['v']
+    for i in range(start,len(rows)):
+        row=rows[i]
+        raw=row[col]
+        if (not item_id(row,hdr) or not row[hdr['n']] or not row[hdr['u']] or
+                canonical_numeric(raw,'AMOUNT') or len(raw)>30 or '%' in raw):
+            continue
+        if not local_edges(image,xs[col:col+2],cells[i]):
+            continue
+        cut=view_for(image,xs,cells[i],col)
+        if cut is not None:
+            try:
+                value=compact_amount(cut,tessdata)
+                if not value and (original:=original_cell(source_page,cells[i],col)) is not None:
+                    value=compact_amount(original,tessdata)
+            except (OSError,ValueError,RuntimeError,TypeError):
+                continue
+            if value:
+                replace(i,col,value,'COMPACT_AMOUNT')
+
+
 def split_unit_line(line, tessdata):
     """The slash often touches the last letter of the currency. Only accept
     a split at white space that gives the exact prefix twice and retains the unit."""
@@ -264,7 +618,7 @@ def usd_units(parts, tessdata):
     for i in parts:
         suffix=en.get(i,'')
         prefix=ru.get(i,'')
-        if (suffix==en2.get(i) and re.fullmatch(r'USD per [a-zA-Z][a-zA-Z0-9 .-]*',suffix)):
+        if (suffix==en2.get(i) and re.fullmatch(r'USD per [a-zA-Z0-9][a-zA-Z0-9 .-]*',suffix)):
             if prefix!=ru2.get(i) or not re.fullmatch(r'долларов США/[а-яё./ ]+/',prefix):
                 # If only the English half can be read, try a word break
                 # inside the Russian half. Never reconstruct from translation.
@@ -273,7 +627,7 @@ def usd_units(parts, tessdata):
                 result[i]=prefix+' '+suffix
                 continue
         if (full.get(i)==full2.get(i) and re.fullmatch(
-                r'долларов США/[а-яё./ ]+/ USD per [a-zA-Z][a-zA-Z0-9 .-]*',full.get(i,''))):
+                r'долларов США/[а-яё./ ]+/ USD per [a-zA-Z0-9][a-zA-Z0-9 .-]*',full.get(i,''))):
             result[i]=full[i]
     return result
 
@@ -314,7 +668,7 @@ def wrapped_units(parts,tessdata):
                 prefix=head+'/'
                 suffix='USD '+suffix
             if (re.fullmatch(r'долларов США/[а-яё][а-яё./ ]*/',prefix) and
-                    re.fullmatch(r'USD per [a-zA-Z][a-zA-Z0-9 .-]*',suffix)):
+                    re.fullmatch(r'USD per [a-zA-Z0-9][a-zA-Z0-9 .-]*',suffix)):
                 results[i]=re.sub(r'\s+/', '/',prefix)+' '+suffix
         return results
     votes={i:Counter() for i in parts}
@@ -324,9 +678,9 @@ def wrapped_units(parts,tessdata):
     return {i:v.most_common(1)[0][0] for i,v in votes.items() if len(v)==1 and max(v.values())>=2}
 
 
-def decimal_dot(cut):
+def decimal_dot(cut,threshold=180):
     """Require a compact baseline mark between the major and minor units."""
-    ink=np.asarray(cut)<180
+    ink=np.asarray(cut)<threshold
     bounds=[]
     for a,b in spans(ink.any(axis=0)):
         crop=ink[:,a:b]
@@ -372,7 +726,7 @@ def numeric_debris(rows,cells,xs,start,image,tessdata,hdr,replace):
             replace(i,col,amount,'ISOLATED_AMOUNT')
 
 
-def read_descriptions(rows,cells,xs,start,image,tessdata,hdr,audit):
+def read_descriptions(rows,cells,xs,start,image,tessdata,hdr,audit,source_page=None):
     """Apply one text pipeline to both five and six column VVO tables."""
     from tariff_parser import item_id
     from collections import defaultdict
@@ -394,7 +748,7 @@ def read_descriptions(rows,cells,xs,start,image,tessdata,hdr,audit):
         row,c=rows[i],cells[i]
         if len(row)!=len(xs)-1 or (not row[0] and not row[hdr['v']]):
             continue
-        data=any(ch.isdigit() for ch in row[hdr['v']]) or (hdr['date'] is not None and bool(re.search(r'\d{4}',row[hdr['date']])))
+        data=bool(row[hdr['u']]) or any(ch.isdigit() for ch in row[hdr['v']]) or (hdr['date'] is not None and bool(re.search(r'\d{4}',row[hdr['date']])))
         limits=local_edges(image,xs[1:3],c)
         if not limits and not data:
             # Numbered subheadings may span every column after the identifier.
@@ -439,6 +793,16 @@ def read_descriptions(rows,cells,xs,start,image,tessdata,hdr,audit):
         numeric_debris(rows,cells,xs,start,image,tessdata,hdr,replace)
         resolved=usd_units(units,tessdata)
         resolved.update(wrapped_units({i:cut for i,cut in units.items() if i not in resolved},tessdata))
+        for i,cut in units.items():
+            if i not in resolved and not re.fullmatch(r'долларов США/[а-яё][а-яё./ ]*/\s*USD per [a-zA-Z0-9][a-zA-Z0-9 .-]*',rows[i][hdr['u']]):
+                try:
+                    recovered=compact_unit_retry(cut,tessdata)
+                    if not recovered and (original:=original_cell(source_page,cells[i],hdr['u'])) is not None:
+                        recovered=compact_unit_retry(original,tessdata)
+                except (OSError,ValueError,RuntimeError,TypeError):
+                    continue
+                if recovered:
+                    resolved[i]=recovered
         for i,s in resolved.items():
             replace(i,hdr['u'],s,'BILINGUAL_UNIT')
     elif units:
@@ -446,11 +810,34 @@ def read_descriptions(rows,cells,xs,start,image,tessdata,hdr,audit):
         for i,(s,state) in readings.items():
             if state=='AGREED' and re.fullmatch(r'[а-яёА-ЯЁ0-9. /-]{2,60}',s):
                 replace(i,hdr['u'],s,'ISOLATED_UNIT')
+    compact_repairs(rows,cells,xs,start,image,tessdata,hdr,replace,source_page)
     vocabulary=Counter(w for label in initial.values() for w in label.lower().split()
                        if re.fullmatch('[а-яё]{5,}',w))
     for lang,parts in by_language.items():
         result=read_column(parts,initial,tessdata,lang,vocabulary)
         for i,(value,state) in result.items():
+            if (state=='CHECK' or suspicious(value) or (bilingual and bilingual_prefix_noise(value)) or
+                    (bilingual and (not canonical_numeric(rows[i][hdr['v']],'AMOUNT') or
+                     (i in units and not re.fullmatch(r'долларов США/[а-яё][а-яё./ ]*/\s*USD per [a-zA-Z0-9][a-zA-Z0-9 .-]*',rows[i][hdr['u']]))))):
+                try:
+                    retry_state='CHECK' if bilingual and bilingual_prefix_noise(value) else state
+                    candidate,quality=compact_label_retry(parts[i],value,retry_state,tessdata,lang,bilingual)
+                    # Retry from the physical PDF rather than a resampled deskewed
+                    # page if the first recovery remains unresolved. Restrict it
+                    # to bounded data/section cells; never absorb a neighbour.
+                    if ((quality=='CHECK' or candidate==value) and local_edges(image,xs[1:3],cells[i]) and
+                            (original:=original_cell(source_page,cells[i],1)) is not None):
+                        prepared,mark=separate_note(original) if not bilingual else (original,'')
+                        if mark==notes.get(i,''):
+                            alternate,q=compact_label_retry(prepared,candidate,quality,tessdata,lang,bilingual)
+                            if alternate!=candidate and (q=='AGREED' or _noise(alternate)<_noise(candidate)
+                                    or candidate==value):
+                                candidate,quality=alternate,q
+                    if candidate!=value:
+                        replace(i,1,candidate,'COMPACT_LABEL')
+                    value,state=candidate,quality
+                except (OSError,ValueError,RuntimeError,TypeError):
+                    state='CHECK'
             marker=notes.get(i,'')
             if value:
                 replace(i,1,value,'ISOLATED_LABEL')
