@@ -6,18 +6,18 @@ const scripts=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[
 const nodes=new Map();
 const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',textContent:'',innerHTML:'',disabled:false,prepend(){},click(){},addEventListener(){}});return nodes.get(id)};
 const document={getElementById:el,createElement:()=>el('new-div'),querySelector:()=>el('article'),querySelectorAll:()=>[]};
-let running=true,statusCalls=0,results=0,failOnce=true;const posts=[];
+let running=true,statusCalls=0,results=0,failOnce=true,empty=false;const posts=[];
 const report={configured_sources:[{id:'VVO',name:'Владивосток',scope:'Test'},{id:'DME',name:'Домодедово',scope:'Test'}],sources:[{airport:'VVO',events:[{state:'UNCHANGED',url:'https://example.com/tariff.pdf',extraction_cache:'HIT'},{state:'UNCHANGED',url:'https://example.com/training.pdf',sha256:'training',document_scope_review:{status:'OUT_OF_FLIGHT_SCOPE',label:'Учебный центр',document_number:'731'}}],queue_remaining:0}],run_status:'PARTIAL',vvo_ocr_reviews:[]};
 const response=(body,status=200)=>({ok:status<300,status,json:async()=>body});
 const fetch=async url=>{
   if(url==='/api/status'){
     statusCalls++;
     if(failOnce&&statusCalls===2){failOnce=false;return response({},503)}
-    const s={running,snapshot_revision:running?1:2,mode:'online',airport:'VVO',phase:'COLLECTION',elapsed_seconds:14,exit_code:running?null:3};
+    const s={running,snapshot_rows:empty?0:1,snapshot_revision:empty?3:running?1:2,recovery_attempts:empty?1:0,mode:'online',airport:'VVO',phase:'COLLECTION',elapsed_seconds:14,exit_code:running?null:3};
     if(statusCalls%3===0)running=false;
     return response(s);
   }
-  if(url==='/api/results'){results++;return response({revision:running?1:2,csv:'airport;label;rate;calculable\nVVO;fixture;100;False\n',report})}
+  if(url==='/api/results'){results++;return response({revision:empty?3:running?1:2,published_at:1800000000,csv:'airport;label;rate;calculable\n'+(empty?'':'VVO;fixture;100;False\n'),report})}
   if(url.startsWith('/api/run/')){posts.push(url);running=true;return response({started:true},202)}
   throw Error('Unexpected request '+url);
 };
@@ -81,6 +81,11 @@ const get=code=>vm.runInContext(code,context);
   await el('reportFile').onchange({target:{files:[{text:async()=>JSON.stringify({sources:[{airport:'DME',events:[]}]})}]}});
   assert.equal(get('report'),live);
   assert.match(el('view').innerHTML,/Импортированный отчёт/);
+  empty=true;running=true;await get('status()');
+  assert.match(el('job').textContent,/Каталог пока пуст/);
+  assert.match(el('job').textContent,/Повтор после прерывания/);
+  assert.match(el('foot').textContent,/каталог пока пуст/);
+  assert.equal(get('rawRows.length'),0);
   console.log('PASS: UI reload/poll retry, scoped ONLINE, source log, DEMO return, report separation (mock DOM/HTTP)');
 })().catch(e=>{console.error(e);process.exitCode=1});
 

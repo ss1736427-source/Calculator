@@ -32,6 +32,7 @@ assert any(word['text'] == '123' for word in words), words
 '''
             result = subprocess.run(
                 [sys.executable, '-c', probe, str(Path(__file__).resolve().parent), str(tessdata)],
-                cwd=directory, capture_output=True, timeout=30,
+                cwd=directory, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+

@@ -1,5 +1,6 @@
 """Independent background writer for the local tariff archive and SQLite snapshot."""
 import argparse
+import faulthandler
 import csv
 import io
 import json
@@ -7,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime
 from pathlib import Path
@@ -39,14 +41,33 @@ def worker_lock(folder):
             else:fcntl.flock(f,fcntl.LOCK_UN)
 
 
+def hidden_process_flags():
+    return {'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
+
+
+def console_python():
+    exe=Path(sys.executable)
+    if os.name=='nt' and exe.name.lower()=='pythonw.exe':
+        return str(exe.with_name('python.exe'))
+    return str(exe)
+
+
 def ensure_worker(source,folder,interval=None):
-    # Detached from the UI console; the OS lock rejects a duplicate start.
+    # Windows venv console launchers can create a new blank console even when
+    # the initial launcher is detached. Use the GUI interpreter and explicitly
+    # suppress child consoles. The OS lock still rejects duplicate workers.
     with worker_lock(folder) as acquired:
         if not acquired:return False
-    cmd=[sys.executable,str(ROOT/'collector_service.py'),'--serve','--sources',str(source),'--output',str(folder)]
+    exe=Path(console_python())
+    if os.name=='nt' and exe.with_name('pythonw.exe').is_file():
+        exe=exe.with_name('pythonw.exe')
+    cmd=[str(exe),str(ROOT/'collector_service.py'),'--serve','--sources',str(source),'--output',str(folder)]
     if interval is not None:cmd+=['--interval-hours',str(interval/3600)]
-    flags=dict(creationflags=subprocess.DETACHED_PROCESS|subprocess.CREATE_NEW_PROCESS_GROUP) if os.name=='nt' else dict(start_new_session=True)
-    subprocess.Popen(cmd,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**flags)
+    flags=dict(creationflags=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP) if os.name=='nt' else dict(start_new_session=True)
+    env=dict(os.environ,PYTHONIOENCODING='utf-8',PYTHONUTF8='1',PYTHONUNBUFFERED='1')
+    # Redirect also early launch errors, not only output after serve() begins.
+    with (Path(folder)/'collector-service.log').open('ab',buffering=0) as output:
+        subprocess.Popen(cmd,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=output,stderr=output,env=env,**flags)
     return True
 
 
@@ -123,6 +144,7 @@ def process_pending(store,source,folder,check=None):
     if claimed is None:return False
     job,body=claimed
     mode=job['mode'];airport=job['airport'];action=None
+    print(f"JOB START id={job['job_id']} mode={mode} airport={airport or 'ALL'} recovery={job['recovery_attempts']}",flush=True)
     try:
         if mode in ('online','offline','history','reindex'):
             if check:
@@ -150,7 +172,9 @@ def process_pending(store,source,folder,check=None):
         else:raise ValueError('Unknown job')
         if code not in (0,2,3):raise RuntimeError('Collector exit code '+str(code))
         store.finish(code,action=action,result=snapshot(source,folder))
+        print(f'JOB END id={job["job_id"]} code={code} rows={store.status()["snapshot_rows"]}',flush=True)
     except (Exception,SystemExit) as e:
+        traceback.print_exc()
         store.finish(1,error=str(e),action=action)
     return True
 
@@ -162,39 +186,47 @@ def serve(source,folder,interval):
         store.configure(interval)
         log=folder/'collector-service.log'
         tested=False
-        def check():
-            nonlocal tested
-            if tested:return
-            # Dependency installation and OCR preparation belong to the writer,
-            # never the browser launch. Existing environments skip the install.
-            modules='pymupdf, numpy, PIL, defusedxml, openpyxl, xlrd, docx, odf, lxml.html'
-            if os.name=='nt':modules+=', truststore'
-            if subprocess.run([sys.executable,'-c','import '+modules],cwd=ROOT,stdout=out,stderr=out).returncode:
-                if subprocess.run([sys.executable,'-m','pip','install','-r',str(ROOT/'requirements.txt')],cwd=ROOT,stdout=out,stderr=out).returncode:
-                    raise RuntimeError('Не установлены зависимости сборщика · collector-service.log')
-            subprocess.run([sys.executable,str(ROOT/'ocr_support.py')],cwd=ROOT,stdout=out,stderr=out)
-            if subprocess.run([sys.executable,'-m','unittest','-q'],cwd=ROOT,stdout=out,stderr=out).returncode:
-                raise RuntimeError('Самопроверка не пройдена · collector-service.log')
-            tested=True
-            if store.results() is None:bootstrap(store,source,folder)
-        initialized=False
-        while True:
-            with log.open('a',encoding='utf-8',errors='replace') as out,redirect_stdout(out),redirect_stderr(out):
-                if not initialized:
-                    try:
-                        migrated=store.results() is None
-                        bootstrap(store,source,folder)
-                        if migrated and store.status()['snapshot_rows']>0:
-                            store.seed(seed_attempt(source,folder))
-                    except Exception as e:print('Bootstrap:',e,flush=True)
-                    initialized=True
-                s=store.status()
-                if s['stop_requested'] and not s['running']:return
-                if not s['running'] and time.time()>=s['next_update_at']:
-                    try:store.enqueue('online',trigger='scheduled')
-                    except Busy:pass
-                process_pending(store,source,folder,check)
-            time.sleep(2)
+        with log.open('a',encoding='utf-8',errors='replace',buffering=1) as out,redirect_stdout(out),redirect_stderr(out):
+            faulthandler.enable(file=out,all_threads=True)
+            print(f'WORKER START pid={os.getpid()} {datetime.now().isoformat(timespec="seconds")}',flush=True)
+            def run_child(*args):
+                return subprocess.run([console_python(),*args],cwd=ROOT,stdin=subprocess.DEVNULL,
+                                      stdout=out,stderr=out,**hidden_process_flags())
+            def check():
+                nonlocal tested
+                if tested:return
+                modules='pymupdf, numpy, PIL, defusedxml, openpyxl, xlrd, docx, odf, lxml.html'
+                if os.name=='nt':modules+=', truststore'
+                if run_child('-c','import '+modules).returncode:
+                    if run_child('-m','pip','install','-r',str(ROOT/'requirements.txt')).returncode:
+                        raise RuntimeError('Не установлены зависимости сборщика · collector-service.log')
+                run_child(str(ROOT/'ocr_support.py'))
+                if run_child('-m','unittest','-q').returncode:
+                    raise RuntimeError('Самопроверка не пройдена · collector-service.log')
+                tested=True
+                if store.results() is None:bootstrap(store,source,folder)
+                print('DEPENDENCIES AND TESTS OK',flush=True)
+            try:
+                try:
+                    migrated=store.results() is None
+                    bootstrap(store,source,folder)
+                    if migrated and store.status()['snapshot_rows']>0:
+                        store.seed(seed_attempt(source,folder))
+                except Exception as e:print('Bootstrap:',e,flush=True)
+                while True:
+                    s=store.status()
+                    if s['stop_requested'] and not s['running']:return
+                    if not s['running'] and time.time()>=s['next_update_at']:
+                        try:store.enqueue('online',trigger='scheduled')
+                        except Busy:pass
+                    process_pending(store,source,folder,check)
+                    time.sleep(2)
+            except BaseException:
+                traceback.print_exc()
+                raise
+            finally:
+                faulthandler.disable()
+                print(f'WORKER STOP pid={os.getpid()}',flush=True)
 
 
 def main():

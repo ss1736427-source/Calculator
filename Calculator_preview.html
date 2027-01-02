@@ -38,7 +38,7 @@ article,section,aside,#view{min-width:0} pre{white-space:pre-wrap;overflow-wrap:
 @media(min-width:1001px){.flight-workspace{grid-template-columns:minmax(0,1.75fr) minmax(245px,1fr)}.flight-workspace .flight-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(pointer:coarse){.cascade-panel button{min-height:44px}}
 @media(max-width:600px){.flight-workspace .flight-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-</style><header><h1><b>BlueSky</b> Calculator</h1><small>v0.9-dev6 · тестовый режим</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><div class="service-picker"><select id="serviceSelect" aria-label="Выбор услуги по прейскуранту" hidden><option value="">Все услуги</option></select><input id="search" type="search" placeholder="Поиск услуги" aria-label="Поиск по названию, разделу и номеру пункта"></div><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Импорт отчёта JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script id="tariff-engine">
+</style><header><h1><b>BlueSky</b> Calculator</h1><small>v0.9-dev7 · тестовый режим</small></header><main><nav id="nav"></nav><article><div class="tools"><select id="airport"></select><input id="date" type="date"><div class="service-picker"><select id="serviceSelect" aria-label="Выбор услуги по прейскуранту" hidden><option value="">Все услуги</option></select><input id="search" type="search" placeholder="Поиск услуги" aria-label="Поиск по названию, разделу и номеру пункта"></div><button id="load">Загрузить CSV</button><input id="file" type="file" accept=".csv" hidden><button id="reportBtn">Импорт отчёта JSON</button><input id="reportFile" type="file" accept=".json" hidden><button id="demo">Демо</button></div><div id="view"></div></article></main><footer id="foot"></footer><script id="tariff-engine">
 /* BlueSky v0.8-dev4. Deterministic TEST-only selection and decimal arithmetic. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.BlueSkyTariff=api;})(typeof globalThis==='object'?globalThis:this,function(){
 'use strict';
@@ -908,7 +908,8 @@ async function refresh(automatic=false){
   if(d.revision!=null&&snapshotRevision!=null&&d.revision<snapshotRevision)return;
   snapshotRevision=d.revision??null;
   report=d.report;dataOrigin=intlMode()?'Зарубежные аэропорты · проверка источников':'Локальный каталог';
-  if(d.published_at)dataOrigin+=' · снимок '+new Date(d.published_at*1000).toLocaleString('ru-RU');
+  if(d.published_at&&!parsed.length)dataOrigin+=' · каталог пока пуст';
+  else if(d.published_at)dataOrigin+=' · снимок '+new Date(d.published_at*1000).toLocaleString('ru-RU');
   else if(d.revision===null)dataOrigin+=' · первое обновление ожидается';
   demoSnapshot=null;setRows(parsed,false,report.vvo_ocr_reviews||[],true)
 }
@@ -947,8 +948,9 @@ async function status(){
     const completed=s.error||(s.document_action?(s.document_action.candidates?'Оригинал сохранён · '+s.document_action.candidates+' строк на сверке':'Оригинал сохранён · ставки не извлечены'):s.exit_code===null?'Готов':s.exit_code===3?'PARTIAL · сбор завершён частично':s.exit_code===2?'Нет новых кандидатов':s.exit_code===0?'Обработка завершена':'Ошибка / код '+s.exit_code);
     const stamp=t=>t?new Date(t*1000).toLocaleString('ru-RU'):'—';
     $('job').textContent=(s.running?'Фоновое обновление · '+phase+' · '+target+' · '+elapsed:completed+(s.mode&&s.airport?' · '+s.airport:''))+
-      (s.snapshot_at?' · Снимок '+stamp(s.snapshot_at):' · Нет сохранённого снимка')+
+      (s.snapshot_rows===0?' · Каталог пока пуст':s.snapshot_at?' · Снимок '+stamp(s.snapshot_at):' · Нет сохранённого снимка')+
       (s.next_update_at?' · Следующий сбор '+stamp(s.next_update_at):'');
+    if(s.running&&s.recovery_attempts)$('job').textContent+=' · Повтор после прерывания';
     if(s.worker_error)$('job').textContent+=' · Ошибка запуска сборщика: '+s.worker_error;
     if(s.stop_requested&&!s.running)$('job').textContent+=' · Сборщик остановлен';
     if(s.last_attempt)$('job').title='Последняя попытка ONLINE: '+stamp(s.last_attempt)+' · '+({0:'завершена',1:'ошибка',2:'нет новых кандидатов',3:'частично'}[s.last_online_code]||'выполняется / ранее сохранена')+' · Последний полный успешный сбор: '+stamp(s.last_success);

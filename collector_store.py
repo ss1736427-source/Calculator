@@ -6,10 +6,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DAY = 86400
+INTERRUPTED = "Сборщик был остановлен · сохранён предыдущий снимок"
 INITIAL = dict(running=False, exit_code=None, error=None, document_action=None,
                mode=None, airport=None, phase=None, started_at=None,
                last_attempt=None, last_success=None, last_online_code=None, last_online_error=None, interval_seconds=DAY,
-               stop_requested=False, job_id=0, trigger=None)
+               stop_requested=False, job_id=0, trigger=None, recovery_attempts=0,
+               interrupted_phase=None, interrupted_at=None)
 
 
 class Busy(RuntimeError):
@@ -99,7 +101,7 @@ class Store:
                 return None
             s.update(running=True, exit_code=None, error=None, document_action=None,
                      mode=mode, airport=airport, phase='QUEUED', started_at=now,
-                     job_id=s['job_id']+1, trigger=trigger, args=args or [])
+                     job_id=s['job_id']+1, trigger=trigger, args=args or [], recovery_attempts=0)
             if trigger=='manual':s['stop_requested']=False
             self._save(db,s)
             db.execute('UPDATE control SET payload=? WHERE id=1',(body,))
@@ -151,11 +153,28 @@ class Store:
 
     def recover(self):
         # Only the holder of the OS worker lock may recover an interrupted job.
+        # ONLINE is replayable: saved documents and extraction caches are reused.
+        # Retry once, not indefinitely after a persistent native crash.
         with self.connect(True) as db:
             s=self._state(db)
-            if s['running'] and s['phase']!='QUEUED':
-                s.update(running=False,phase=None,exit_code=1,error='Сборщик был остановлен · сохранён предыдущий снимок')
-                if s['mode']=='online' and not s['airport']:s.update(last_online_code=1,last_online_error=s['error'])
+            active=s['running'] and s['phase']!='QUEUED'
+            legacy=(not s['running'] and s['exit_code']==1 and s['error']==INTERRUPTED
+                    and s['recovery_attempts']==0)
+            if not (active or legacy):return
+            if active:
+                s.update(interrupted_phase=s['phase'],interrupted_at=time.time())
+            if s['mode']=='online' and (legacy or not s['stop_requested']) and s['recovery_attempts']==0:
+                s.update(running=True,phase='QUEUED',started_at=time.time(),
+                         exit_code=None,error=None,recovery_attempts=1,
+                         args=s.get('args',[]))
+                if legacy:s['job_id']+=1
+                self._save(db,s)
+                return
+            if active:
+                if s['stop_requested']:s['recovery_attempts']=1
+                s.update(running=False,phase=None,exit_code=1,error=INTERRUPTED)
+                if s['mode']=='online' and not s['airport']:
+                    s.update(last_online_code=1,last_online_error=s['error'])
                 s.pop('args',None);self._save(db,s)
                 db.execute('UPDATE control SET payload=NULL WHERE id=1')
 

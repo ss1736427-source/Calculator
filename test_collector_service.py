@@ -10,8 +10,8 @@ from unittest.mock import patch
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
-from collector_store import Store,Busy,DAY
-from collector_service import worker_lock,process_pending,seed_attempt
+from collector_store import Store,Busy,DAY,INTERRUPTED
+from collector_service import worker_lock,process_pending,seed_attempt,hidden_process_flags
 import local_ui
 
 
@@ -66,8 +66,14 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.store.finish(0,result=('airport;catalog_id;rate\n',{},0))
         self.assertEqual(self.store.results()['revision'],1)
         self.store.recover()
+        self.assertEqual(self.store.status()['phase'],'QUEUED')
+        self.assertEqual(self.store.status()['recovery_attempts'],1)
+        self.assertIsNotNone(self.store.claim())
+        self.store.recover()
         self.assertFalse(self.store.status()['running'])
         self.assertEqual(self.store.status()['exit_code'],1)
+        self.store.recover()
+        self.assertFalse(self.store.status()['running'])
         self.assertEqual(self.store.results()['report']['value'],100)
         self.store.enqueue('online');self.store.claim();self.store.finish(1,error='network failed')
         self.assertEqual(self.store.results()['revision'],1)
@@ -112,7 +118,7 @@ class ServiceTests(unittest.TestCase):
         self.store.configure(DAY,time.time())
         service=Path(__file__).resolve().with_name('collector_service.py')
         p=subprocess.Popen([sys.executable,str(service),'--serve','--sources',str(self.source),
-                            '--output',str(self.folder),'--interval-hours','48'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                            '--output',str(self.folder),'--interval-hours','48'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**hidden_process_flags())
         try:
             deadline=time.monotonic()+10
             while time.monotonic()<deadline:
@@ -127,6 +133,75 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(p.wait(timeout=6),0)
         finally:
             if p.poll() is None:p.terminate();p.wait(timeout=5)
+
+    def test_upgrade_recovers_dev6_interrupted_empty_snapshot_once(self):
+        # The observed dev6 failure: an initial empty placeholder was published,
+        # the full ONLINE job aborted, and its schedule was still in the future.
+        empty=Store(self.root/'empty')
+        empty.bootstrap(('airport;catalog_id;rate\n',{},0))
+        empty.enqueue('online',trigger='scheduled',now=1000)
+        empty.claim(now=1000)
+        empty.finish(1,error=INTERRUPTED)
+        self.assertEqual(empty.status(now=1005)['next_update_at'],1000+DAY)
+        empty.stop() # upgrade after cleanly stopping the idle dev6 worker
+        empty.recover()
+        empty.configure(DAY)
+        self.assertEqual(empty.status()['phase'],'QUEUED')
+        self.assertEqual(empty.status()['recovery_attempts'],1)
+        self.assertEqual(empty.status()['snapshot_rows'],0)
+        empty.claim(now=1005)
+        empty.finish(0,result=fixture(200))
+        empty.recover()
+        self.assertFalse(empty.status()['running'])
+        self.assertEqual(empty.status()['snapshot_rows'],1)
+        self.assertEqual(empty.status(now=1006)['next_update_at'],1005+DAY)
+
+    def test_stopped_and_non_online_jobs_are_not_replayed(self):
+        self.store.enqueue('online')
+        self.store.claim()
+        self.store.stop()
+        self.store.recover()
+        self.store.configure(DAY)
+        self.store.recover()
+        self.assertFalse(self.store.status()['running'])
+        self.store.enqueue('reindex')
+        self.store.claim()
+        self.store.recover()
+        self.assertFalse(self.store.status()['running'])
+        self.assertEqual(self.store.status()['exit_code'],1)
+
+    def test_worker_outlives_launcher(self):
+        # Launch through production ensure_worker() in a short-lived separate
+        # process. After that process exits, the detached worker must own its
+        # lock, keep the snapshot available and stop only on an explicit request.
+        self.store.configure(DAY,time.time())
+        code="from collector_service import ensure_worker; from pathlib import Path; import sys; assert ensure_worker(Path(sys.argv[1]),Path(sys.argv[2]))"
+        launcher=subprocess.run([sys.executable,'-c',code,str(self.source),str(self.folder)],
+                                cwd=Path(__file__).resolve().parent,stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,timeout=10,**hidden_process_flags())
+        self.assertEqual(launcher.returncode,0)
+        deadline=time.monotonic()+10
+        try:
+            while time.monotonic()<deadline:
+                with worker_lock(self.folder) as acquired:
+                    if not acquired:break
+                time.sleep(.05)
+            else:self.fail('Worker did not outlive launcher')
+            self.assertEqual(self.store.results()['report']['value'],100)
+            # Wait for worker startup before stop to avoid the configure race.
+            log=self.folder/'collector-service.log'
+            deadline=time.monotonic()+5
+            while time.monotonic()<deadline and 'WORKER START' not in log.read_text(encoding='utf-8',errors='replace'):
+                time.sleep(.05)
+            self.assertIn('WORKER START',log.read_text(encoding='utf-8',errors='replace'))
+        finally:
+            self.store.stop()
+            deadline=time.monotonic()+8
+            while time.monotonic()<deadline:
+                with worker_lock(self.folder) as acquired:
+                    if acquired:break
+                time.sleep(.05)
+            else:self.fail('Worker did not release lock after stop')
 
     def test_stop_persists_without_losing_queued_job(self):
         self.store.enqueue('online')

@@ -359,7 +359,13 @@ def main(argv=None):
     if args.airport:
         sources=[x for x in sources if x['id']==args.airport.upper()]
         if not sources: parser.error('Unknown airport in sources.json')
-    results=[collect_offline(x,root,args.ocr,args.tessdata,args.all_versions,args.workers) if args.offline else collect(x,root,args.ocr,args.tessdata) for x in sources]
+    results=[]
+    for x in sources:
+        print(f"AIRPORT START {x['id']} · {'OFFLINE' if args.offline else 'ONLINE'}",flush=True)
+        result=(collect_offline(x,root,args.ocr,args.tessdata,args.all_versions,args.workers)
+                if args.offline else collect(x,root,args.ocr,args.tessdata))
+        results.append(result)
+        print(f"AIRPORT END {x['id']} · {len(result['records'])} candidates",flush=True)
     from archive_index import build_index
     archive=build_index(configured,root);save_json(root/'archive_index.json',archive)
     from tariff_normalizer import enrich

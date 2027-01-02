@@ -87,7 +87,8 @@ def read_words_external(img, tessdata, exe):
     res = subprocess.run([exe, "stdin", "stdout", "--tessdata-dir", tessdata,
                           "-l", "rus+eng", "--psm", "11", "--dpi", str(DPI), "-c", "tessedit_create_tsv=1"],
                          input=b.getvalue(), stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, timeout=100, check=True, env=env)
+                         stderr=subprocess.PIPE, timeout=100, check=True, env=env,
+                         **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
     words = []
     for r in csv.DictReader(io.StringIO(res.stdout.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE):
         if r.get("level") != "5" or not (r.get("text") or "").strip() or None in r:
@@ -732,3 +733,4 @@ def extract_scan(page, meta, page_no, tessdata, active=None):
     if not out:
         issues.append({"page":page_no,"issue":"OCR_NO_TARIFF_ROWS"})
     return out,issues,entry,(sig,trail,relative,page_no)
+
